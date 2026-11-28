@@ -1,5 +1,5 @@
 # Integration smoke tests use an isolated temporary worker for each scenario.
-# PR #24 validation diagnostic retry: identify the exact UI safety-label case; stable publication remains disabled.
+# PR #24 validation retry: reject fragmented financial open-intents as well as direct labels; stable publication remains disabled.
 name: Build and Sign Stable Release
 
 run-name: "Khadimi PR #24 signed preview ${{ inputs.release_version || '1.0.7' }}"
