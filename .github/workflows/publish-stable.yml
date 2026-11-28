@@ -1,5 +1,5 @@
 # Integration smoke tests use an isolated temporary worker for each scenario.
-# PR #24 validation only: build and sign a preview from the private feature branch; stable publication is disabled.
+# PR #24 validation retry: includes the shared public HTTP access guard and network-boundary smoke tests; stable publication is disabled.
 name: Build and Sign Stable Release
 
 run-name: "Khadimi PR #24 signed preview ${{ inputs.release_version || '1.0.7' }}"
