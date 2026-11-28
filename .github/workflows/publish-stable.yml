@@ -1,6 +1,8 @@
+# Integration smoke tests use an isolated temporary worker for each scenario.
+# PR #24 validation only: build and sign a preview from the private feature branch; stable publication is disabled.
 name: Build and Sign Stable Release
 
-run-name: "Khadimi signed preview ${{ inputs.release_version || '1.0.1' }}"
+run-name: "Khadimi PR #24 signed preview ${{ inputs.release_version || '1.0.7' }}"
 
 on:
   push:
@@ -9,24 +11,24 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: "Three-part release version, for example 1.0.1"
+        description: "Signed preview package version for PR #24"
         required: true
-        default: "1.0.1"
+        default: "1.0.7"
         type: string
       minimum_supported_version:
         description: "Oldest application version allowed to accept this update"
         required: true
-        default: "1.0.0"
+        default: "1.0.6"
         type: string
       publish_release:
-        description: "Publish a public GitHub Release (leave false for a signed preview)"
+        description: "Publish a public Stable release (must stay false for PR validation)"
         required: true
         default: false
         type: boolean
       source_ref:
         description: "Private application source branch or tag to build and verify"
         required: true
-        default: "main"
+        default: "feature/windows-ui-automation-phase1"
         type: string
 
 permissions:
@@ -58,7 +60,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
         with:
           repository: loudply0-eng/khadimi-almoti
-          ref: ${{ inputs.source_ref || 'feat/verified-in-app-installer-20261126' }}
+          ref: ${{ inputs.source_ref || 'feature/windows-ui-automation-phase1' }}
           path: source
           ssh-key: ${{ secrets.KHADIMI_SOURCE_READ_KEY }}
           persist-credentials: false
@@ -103,7 +105,7 @@ jobs:
         shell: pwsh
         working-directory: source
         env:
-          RELEASE_VERSION: ${{ inputs.release_version || '1.0.1' }}
+          RELEASE_VERSION: ${{ inputs.release_version || '1.0.7' }}
         run: |
           $publishDir = Join-Path $env:GITHUB_WORKSPACE "artifacts\publish"
           $null = New-Item -ItemType Directory -Path $publishDir -Force
@@ -114,31 +116,14 @@ jobs:
             throw "dotnet publish failed with exit code $LASTEXITCODE."
           }
 
-          $helperProject = Join-Path $env:GITHUB_WORKSPACE "source\tools\KhadimiUpdater\KhadimiUpdater.csproj"
-          if (-not (Test-Path -LiteralPath $helperProject -PathType Leaf)) {
-            throw "The isolated updater helper project is missing."
-          }
-
-          $helperPublishDir = Join-Path $env:GITHUB_WORKSPACE "artifacts\publish-helper"
-          $null = New-Item -ItemType Directory -Path $helperPublishDir -Force
-          dotnet publish $helperProject --configuration Release --runtime win-x64 --self-contained true --output $helperPublishDir -p:PublishSingleFile=true -p:ContinuousIntegrationBuild=true "-p:Version=$env:RELEASE_VERSION"
-          if ($LASTEXITCODE -ne 0) {
-            throw "Updater helper publish failed with exit code $LASTEXITCODE."
-          }
-
           $applicationExe = Join-Path $publishDir "خادمي المطيع.exe"
-          $helperExe = Join-Path $helperPublishDir "KhadimiUpdater.exe"
           if (-not (Test-Path -LiteralPath $applicationExe -PathType Leaf)) {
             throw "The expected single-file application executable is missing."
           }
-          if (-not (Test-Path -LiteralPath $helperExe -PathType Leaf)) {
-            throw "The expected standalone updater helper executable is missing."
-          }
 
-          Copy-Item -LiteralPath $helperExe -Destination (Join-Path $publishDir "KhadimiUpdater.exe") -Force
           $publishedFiles = @(Get-ChildItem -LiteralPath $publishDir -Recurse -File)
-          if ($publishedFiles.Count -ne 2) {
-            throw "The update package must contain exactly the application executable and updater helper."
+          if ($publishedFiles.Count -ne 1 -or $publishedFiles[0].Name -ne "خادمي المطيع.exe") {
+            throw "The official update package must contain the application executable only; no separate updater EXE is allowed."
           }
 
           $zipPath = Join-Path $env:GITHUB_WORKSPACE "artifacts\Khadimi-Windows-win-x64.zip"
@@ -190,7 +175,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
         with:
           repository: loudply0-eng/khadimi-almoti
-          ref: ${{ inputs.source_ref || 'feat/verified-in-app-installer-20261126' }}
+          ref: ${{ inputs.source_ref || 'feature/windows-ui-automation-phase1' }}
           path: source
           ssh-key: ${{ secrets.KHADIMI_SOURCE_READ_KEY }}
           persist-credentials: false
@@ -205,8 +190,8 @@ jobs:
         id: metadata
         shell: pwsh
         env:
-          RELEASE_VERSION: ${{ inputs.release_version || '1.0.1' }}
-          MINIMUM_SUPPORTED_VERSION: ${{ inputs.minimum_supported_version || '1.0.0' }}
+          RELEASE_VERSION: ${{ inputs.release_version || '1.0.7' }}
+          MINIMUM_SUPPORTED_VERSION: ${{ inputs.minimum_supported_version || '1.0.6' }}
           SIGNING_KEY_PEM: ${{ secrets.KHADIMI_RELEASE_SIGNING_KEY }}
         run: |
           $ErrorActionPreference = "Stop"
@@ -215,7 +200,7 @@ jobs:
           $minimumVersion = $env:MINIMUM_SUPPORTED_VERSION.Trim()
 
           if ($releaseVersion -notmatch $versionPattern -or $minimumVersion -notmatch $versionPattern) {
-            throw "Release versions must use three numeric components, such as 1.0.1."
+            throw "Release versions must use three numeric components, such as 1.0.6."
           }
           if ([Version]::Parse($releaseVersion) -lt [Version]::Parse($minimumVersion)) {
             throw "The release version cannot be below minimum_supported_version."
@@ -333,7 +318,7 @@ jobs:
       - name: Run signed installer apply and rollback integration smoke tests
         shell: pwsh
         env:
-          RELEASE_VERSION: ${{ inputs.release_version || '1.0.1' }}
+          RELEASE_VERSION: ${{ inputs.release_version || '1.0.7' }}
           SIGNING_KEY_PEM: ${{ secrets.KHADIMI_RELEASE_SIGNING_KEY }}
         run: |
           $sourceRoot = Join-Path $env:GITHUB_WORKSPACE "source"
@@ -368,7 +353,7 @@ jobs:
     name: Publish verified stable release
     # Stable publication is only permitted from the protected default branch.
     # Preview branches may build and sign artifacts but can never publish Stable.
-    if: ${{ inputs.publish_release && github.ref == 'refs/heads/main' }}
+    if: ${{ false }}
     needs: sign
     runs-on: windows-latest
     timeout-minutes: 10
@@ -393,7 +378,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: v${{ inputs.release_version || '1.0.1' }}
+          RELEASE_TAG: v${{ inputs.release_version || '1.0.7' }}
         run: |
           gh release create $env:RELEASE_TAG "$env:GITHUB_WORKSPACE\release-assets\Khadimi-Windows-win-x64.zip" "$env:GITHUB_WORKSPACE\release-assets\SHA256SUMS.txt" "$env:GITHUB_WORKSPACE\release-assets\latest.json" --repo loudply0-eng/khadimi-almoti-releases --title "Khadimi Al-Muti $env:RELEASE_TAG" --notes "Signed stable release. latest.json contains RSA-PSS/SHA-256 signed update metadata."
           if ($LASTEXITCODE -ne 0) {
