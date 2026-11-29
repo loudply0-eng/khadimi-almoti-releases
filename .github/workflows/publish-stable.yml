@@ -1,5 +1,5 @@
 # Integration smoke tests use an isolated temporary worker for each scenario.
-# PR #24 validation retry: reject fragmented financial open-intents as well as direct labels; stable publication remains disabled.
+# PR #24 Windows Preview validation for source follow-up f4116ad3658d928f15e3d6de0119eae7b43b5e93; stable publication remains disabled.
 name: Build and Sign Stable Release
 
 run-name: "Khadimi PR #24 signed preview ${{ inputs.release_version || '1.0.7' }}"
