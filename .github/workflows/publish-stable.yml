@@ -1,5 +1,5 @@
 # Integration smoke tests use an isolated temporary worker for each scenario.
-# PR #24 Windows Preview validation for source follow-up f4116ad3658d928f15e3d6de0119eae7b43b5e93; stable publication remains disabled.
+# PR #24 Windows Preview validation for source follow-up 18e6af84bc28f01c202e0b0ff5752293c55505c1; stable publication remains disabled.
 name: Build and Sign Stable Release
 
 run-name: "Khadimi PR #24 signed preview ${{ inputs.release_version || '1.0.7' }}"
@@ -28,7 +28,7 @@ on:
       source_ref:
         description: "Private application source branch or tag to build and verify"
         required: true
-        default: "feature/windows-ui-automation-phase1"
+        default: "18e6af84bc28f01c202e0b0ff5752293c55505c1"
         type: string
 
 permissions:
@@ -60,7 +60,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
         with:
           repository: loudply0-eng/khadimi-almoti
-          ref: ${{ inputs.source_ref || 'feature/windows-ui-automation-phase1' }}
+          ref: ${{ inputs.source_ref || '18e6af84bc28f01c202e0b0ff5752293c55505c1' }}
           path: source
           ssh-key: ${{ secrets.KHADIMI_SOURCE_READ_KEY }}
           persist-credentials: false
@@ -175,7 +175,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
         with:
           repository: loudply0-eng/khadimi-almoti
-          ref: ${{ inputs.source_ref || 'feature/windows-ui-automation-phase1' }}
+          ref: ${{ inputs.source_ref || '18e6af84bc28f01c202e0b0ff5752293c55505c1' }}
           path: source
           ssh-key: ${{ secrets.KHADIMI_SOURCE_READ_KEY }}
           persist-credentials: false
