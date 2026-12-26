@@ -1,34 +1,37 @@
-# Integration smoke tests use an isolated temporary worker for each scenario.
-# Official stable 1.0.7 package: consent-gated deep research agents; the updater remains embedded in the application executable.
+# Draft: exact-source release dispatch with default unsigned QA. Stable promotion remains gated.
+# Preserve original embedded updater, application identity, public release channel, and signing key.
 name: Build and Sign Stable Release
 
-run-name: "Khadimi Stable Release ${{ inputs.release_version || '1.0.7' }}"
+run-name: "Khadimi ${{ inputs.qa_only && 'Unsigned QA' || 'Signed preview/release' }} ${{ inputs.release_version }}"
 
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
     inputs:
       release_version:
         description: "Official stable release version"
         required: true
-        default: "1.0.7"
         type: string
       minimum_supported_version:
         description: "Oldest application version allowed to accept this update"
         required: true
-        default: "1.0.6"
         type: string
+      qa_only:
+        description: "Unsigned QA; never use signing secret or release/artifact publication"
+        required: true
+        default: true
+        type: boolean
       publish_release:
-        description: "Publish the official signed Stable release"
+        description: "Promote exact previously accepted signed package to Stable after separate approval"
         required: true
         default: false
         type: boolean
       source_ref:
-        description: "Private application source branch or tag to build and verify"
+        description: "Exact 40-character private source commit SHA (never a moving ref)"
         required: true
-        default: "18e6af84bc28f01c202e0b0ff5752293c55505c1"
+        type: string
+      approved_package_sha256:
+        description: "Expected exact ZIP hash from previous signed upgrade/rollback acceptance (mandatory only for promotion)"
+        required: false
         type: string
 
 permissions:
@@ -47,6 +50,26 @@ jobs:
       contents: read
 
     steps:
+      - name: Validate exact release dispatch and fail closed by default
+        shell: pwsh
+        env:
+          SOURCE_REF: ${{ inputs.source_ref }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          MINIMUM_SUPPORTED_VERSION: ${{ inputs.minimum_supported_version }}
+          QA_ONLY: ${{ inputs.qa_only }}
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
+          APPROVED_PACKAGE_SHA256: ${{ inputs.approved_package_sha256 }}
+          PROTECTED_REF: ${{ github.ref_protected }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $versionPattern = '^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$'
+          if ($env:SOURCE_REF -cnotmatch '^[0-9a-f]{40}$') { throw "Exact lowercase commit SHA required." }
+          if ($env:RELEASE_VERSION -cnotmatch $versionPattern -or $env:MINIMUM_SUPPORTED_VERSION -cnotmatch $versionPattern) { throw "Invalid release version." }
+          if ([Version]::Parse($env:RELEASE_VERSION) -lt [Version]::Parse($env:MINIMUM_SUPPORTED_VERSION)) { throw "Version below compatibility minimum." }
+          if ($env:QA_ONLY -eq "true" -and $env:PUBLISH_RELEASE -eq "true") { throw "Unsigned QA must not publish." }
+          if ($env:QA_ONLY -eq "false" -and ($env:GITHUB_REF -ne "refs/heads/main" -or $env:PROTECTED_REF -ne "true")) { throw "Signing requires protected public main." }
+          if ($env:PUBLISH_RELEASE -eq "true" -and $env:APPROVED_PACKAGE_SHA256 -cnotmatch '^[0-9a-f]{64}$') { throw "Promotion requires a separately approved exact candidate ZIP hash." }
+
       - name: Verify private-source key is configured
         shell: pwsh
         env:
@@ -60,11 +83,33 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
         with:
           repository: loudply0-eng/khadimi-almoti
-          ref: 18e6af84bc28f01c202e0b0ff5752293c55505c1
+          ref: ${{ inputs.source_ref }}
           path: source
           ssh-key: ${{ secrets.KHADIMI_SOURCE_READ_KEY }}
           persist-credentials: false
-          fetch-depth: 1
+          fetch-depth: 0
+
+      - name: Verify source identity and original update key
+        shell: pwsh
+        env:
+          SOURCE_REF: ${{ inputs.source_ref }}
+          QA_ONLY: ${{ inputs.qa_only }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $source = Join-Path $env:GITHUB_WORKSPACE "source"
+          $head = (git -C $source rev-parse --verify HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:SOURCE_REF) { throw "Source checkout does not match exact requested commit." }
+          if ($env:QA_ONLY -eq "false") {
+            $main = (git -C $source rev-parse --verify refs/remotes/origin/main).Trim()
+            if ($LASTEXITCODE -ne 0 -or $main -cne $head) { throw "Signed candidate must be exact current private main." }
+          }
+          $key = Join-Path $source "src/Resources/UpdatePublisherPublicKey.pem"
+          $rsa = [System.Security.Cryptography.RSA]::Create()
+          try {
+            $rsa.ImportFromPem([System.IO.File]::ReadAllText($key))
+            $fingerprint = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($rsa.ExportSubjectPublicKeyInfo())).ToLowerInvariant()
+            if ($rsa.KeySize -ne 3072 -or $fingerprint -cne "ff946d0e8b88d2cdb82ca22adc81d46fddb8d080b42d2b7ab78aa8c1e7c42717") { throw "Original publisher key fingerprint mismatch." }
+          } finally { $rsa.Dispose() }
 
       - name: Set up SDK pinned by global.json
         if: ${{ hashFiles('source/global.json') != '' }}
@@ -105,7 +150,8 @@ jobs:
         shell: pwsh
         working-directory: source
         env:
-          RELEASE_VERSION: ${{ inputs.release_version || '1.0.7' }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          SOURCE_REF: ${{ inputs.source_ref }}
         run: |
           $publishDir = Join-Path $env:GITHUB_WORKSPACE "artifacts\publish"
           $null = New-Item -ItemType Directory -Path $publishDir -Force
@@ -121,6 +167,9 @@ jobs:
             throw "The expected single-file application executable is missing."
           }
 
+          $productVersion = (Get-Item -LiteralPath $applicationExe).VersionInfo.ProductVersion
+          if ($productVersion -cne "$env:RELEASE_VERSION+$env:SOURCE_REF") { throw "Published executable version/source identity mismatch." }
+
           $publishedFiles = @(Get-ChildItem -LiteralPath $publishDir -Recurse -File)
           if ($publishedFiles.Count -ne 1 -or $publishedFiles[0].Name -ne "خادمي المطيع.exe") {
             throw "The official update package must contain the application executable only; no separate updater EXE is allowed."
@@ -132,7 +181,16 @@ jobs:
             throw "The Windows package archive was not created."
           }
 
+      - name: Report unsigned QA fingerprint (no artifact publication)
+        if: ${{ inputs.qa_only }}
+        shell: pwsh
+        run: |
+          $p = Join-Path $env:GITHUB_WORKSPACE "artifacts/Khadimi-Windows-win-x64.zip"
+          Write-Host ("UNSIGNED_QA_ZIP_SHA256=" + (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant())
+          Write-Host "UNSIGNED QA ONLY. No signing secret was used; no release or artifact was published."
+
       - name: Upload unsigned package for isolated signing job
+        if: ${{ !inputs.qa_only }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4.6.2
         with:
           name: khadimi-windows-package
@@ -142,6 +200,7 @@ jobs:
 
   sign:
     name: Sign metadata and prepare release assets
+    if: ${{ !inputs.qa_only && github.ref == 'refs/heads/main' && github.ref_protected }}
     needs: package
     runs-on: windows-latest
     timeout-minutes: 15
@@ -175,11 +234,33 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
         with:
           repository: loudply0-eng/khadimi-almoti
-          ref: 18e6af84bc28f01c202e0b0ff5752293c55505c1
+          ref: ${{ inputs.source_ref }}
           path: source
           ssh-key: ${{ secrets.KHADIMI_SOURCE_READ_KEY }}
           persist-credentials: false
-          fetch-depth: 1
+          fetch-depth: 0
+
+      - name: Verify source identity and original update key
+        shell: pwsh
+        env:
+          SOURCE_REF: ${{ inputs.source_ref }}
+          QA_ONLY: ${{ inputs.qa_only }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $source = Join-Path $env:GITHUB_WORKSPACE "source"
+          $head = (git -C $source rev-parse --verify HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:SOURCE_REF) { throw "Source checkout does not match exact requested commit." }
+          if ($env:QA_ONLY -eq "false") {
+            $main = (git -C $source rev-parse --verify refs/remotes/origin/main).Trim()
+            if ($LASTEXITCODE -ne 0 -or $main -cne $head) { throw "Signed candidate must be exact current private main." }
+          }
+          $key = Join-Path $source "src/Resources/UpdatePublisherPublicKey.pem"
+          $rsa = [System.Security.Cryptography.RSA]::Create()
+          try {
+            $rsa.ImportFromPem([System.IO.File]::ReadAllText($key))
+            $fingerprint = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($rsa.ExportSubjectPublicKeyInfo())).ToLowerInvariant()
+            if ($rsa.KeySize -ne 3072 -or $fingerprint -cne "ff946d0e8b88d2cdb82ca22adc81d46fddb8d080b42d2b7ab78aa8c1e7c42717") { throw "Original publisher key fingerprint mismatch." }
+          } finally { $rsa.Dispose() }
 
       - name: Set up SDK for isolated updater integration tests
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
@@ -190,9 +271,11 @@ jobs:
         id: metadata
         shell: pwsh
         env:
-          RELEASE_VERSION: ${{ inputs.release_version || '1.0.7' }}
-          MINIMUM_SUPPORTED_VERSION: ${{ inputs.minimum_supported_version || '1.0.6' }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          MINIMUM_SUPPORTED_VERSION: ${{ inputs.minimum_supported_version }}
           SIGNING_KEY_PEM: ${{ secrets.KHADIMI_RELEASE_SIGNING_KEY }}
+          APPROVED_PACKAGE_SHA256: ${{ inputs.approved_package_sha256 }}
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
         run: |
           $ErrorActionPreference = "Stop"
           $versionPattern = '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
@@ -220,6 +303,7 @@ jobs:
           }
 
           $sha256 = (Get-FileHash -LiteralPath $packagePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($env:PUBLISH_RELEASE -eq "true" -and $sha256 -cne $env:APPROVED_PACKAGE_SHA256) { throw "Rebuilt ZIP does not match previously accepted candidate; signing/publication refused." }
           $sizeBytes = [long]$package.Length
           $sizeText = $sizeBytes.ToString([System.Globalization.CultureInfo]::InvariantCulture)
           $tag = "v$releaseVersion"
@@ -247,9 +331,8 @@ jobs:
           $verifier = $null
           try {
             $rsa.ImportFromPem($env:SIGNING_KEY_PEM)
-            if ($rsa.KeySize -lt 3072 -or $rsa.KeySize -gt 8192) {
-              throw "The release signing key must be between 3072 and 8192 bits."
-            }
+            $fingerprint = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($rsa.ExportSubjectPublicKeyInfo())).ToLowerInvariant()
+            if ($rsa.KeySize -ne 3072 -or $fingerprint -cne "ff946d0e8b88d2cdb82ca22adc81d46fddb8d080b42d2b7ab78aa8c1e7c42717") { throw "Signing secret does not match original pinned publisher key." }
 
             $signatureBytes = $rsa.SignData(
               $payloadBytes,
@@ -318,7 +401,7 @@ jobs:
       - name: Run signed installer apply and rollback integration smoke tests
         shell: pwsh
         env:
-          RELEASE_VERSION: ${{ inputs.release_version || '1.0.7' }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
           SIGNING_KEY_PEM: ${{ secrets.KHADIMI_RELEASE_SIGNING_KEY }}
         run: |
           $sourceRoot = Join-Path $env:GITHUB_WORKSPACE "source"
@@ -353,7 +436,7 @@ jobs:
     name: Publish verified stable release
     # Stable publication is only permitted from the protected default branch.
     # Preview branches may build and sign artifacts but can never publish Stable.
-    if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-stable-1.0.7]') }}
+    if: ${{ !inputs.qa_only && inputs.publish_release && github.ref == 'refs/heads/main' && github.ref_protected }}
     needs: sign
     runs-on: windows-latest
     timeout-minutes: 10
@@ -374,11 +457,50 @@ jobs:
             throw "Downloading the signed release artifact failed with exit code $LASTEXITCODE."
           }
 
+      - name: Fail closed if assets or promotion target changed
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          APPROVED_PACKAGE_SHA256: ${{ inputs.approved_package_sha256 }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dir = Join-Path $env:GITHUB_WORKSPACE "release-assets"
+          $p = Join-Path $dir "Khadimi-Windows-win-x64.zip"
+          $m = Get-Content -LiteralPath (Join-Path $dir "latest.json") -Raw | ConvertFrom-Json -DateKind String
+          $sha = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($sha -cne $env:APPROVED_PACKAGE_SHA256 -or $sha -cne $m.sha256 -or $m.sizeBytes -ne (Get-Item -LiteralPath $p).Length -or $m.version -cne $env:RELEASE_VERSION -or $m.applicationId -cne "KhadimiNext" -or $m.channel -cne "stable") { throw "Promotion asset mismatch." }
+          if ($m.schemaVersion -ne 1 -or $m.fileName -cne "Khadimi-Windows-win-x64.zip" -or $m.downloadUrl -cne "https://github.com/loudply0-eng/khadimi-almoti-releases/releases/download/v$env:RELEASE_VERSION/Khadimi-Windows-win-x64.zip") { throw "Original stable URL and identity mismatch." }
+          $trustedPem = @'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAmak4PhzdQkWgGmviB0qd
+          BDD4CoKr65alGD6FF7QhG4E864nG/OgTpZBFLK/4S/xco+LDejjLOwg7269BAzIX
+          Y8GQLEb9N52JipVjqcGE0hRg5RoDpcYT00JvrbSccUrDpvNHZE98KozRXxL1rS6n
+          SNU2FNXYr0/whZdIaoYS1vg+ZuMsuB8/8Y30VqcAnn6QsxRkKYl60u0/3/Vhyhho
+          DrN/T1HiS8dpwIW/HCNZLJ4QmSf7kaVqlA8ve5MgWTCqEWe6YO3giVJi/fVw6QtC
+          yqXZ7lj7roXEnh8YFlFxYLeUnsCdPdhHqjVQWKbL6AXCDzup1fQjzzmi89PlvXSi
+          1CYpdqSGDWrsDj7H8JBYT5VoIuxTtw6ma0B3WBPL0H2g34ELJAjrrFQkWyvazAFX
+          ISZj6PpD6gpdm0ZZqmSEsiXVYMgCux/CBJYlJ6LQIN5lILHP3ogjVn29mYQCgnJD
+          sKt5O+6yl7U8RQz+XuNfbhW0kNOG0URMXFSvG8O3uE1FAgMBAAE=
+          -----END PUBLIC KEY-----
+          '@
+          $fields = @("KhadimiUpdateManifestV1", "schemaVersion=1", "applicationId=$($m.applicationId)", "channel=$($m.channel)", "version=$($m.version)", "publishedUtc=$($m.publishedUtc)", "downloadUrl=$($m.downloadUrl)", "fileName=$($m.fileName)", "sizeBytes=$($m.sizeBytes)", "sha256=$($m.sha256)", "minimumSupportedVersion=$($m.minimumSupportedVersion)")
+          $rsa = [System.Security.Cryptography.RSA]::Create()
+          try {
+            $rsa.ImportFromPem($trustedPem)
+            $fp = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($rsa.ExportSubjectPublicKeyInfo())).ToLowerInvariant()
+            $payload = [Text.Encoding]::UTF8.GetBytes(($fields -join "`n") + "`n")
+            if ($fp -cne "ff946d0e8b88d2cdb82ca22adc81d46fddb8d080b42d2b7ab78aa8c1e7c42717" -or -not $rsa.VerifyData($payload, [Convert]::FromBase64String($m.signature), [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pss)) { throw "Original signature verification failed before publication." }
+          } finally { $rsa.Dispose() }
+          $latestTag = (gh api repos/loudply0-eng/khadimi-almoti-releases/releases/latest --jq .tag_name).Trim()
+          if ($LASTEXITCODE -ne 0 -or $latestTag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw "Unable to verify current stable version." }
+          if ([Version]::Parse($env:RELEASE_VERSION) -le [Version]::Parse($latestTag.Substring(1))) { throw "Stable release is not a newer version." }
+
       - name: Create GitHub stable release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: v${{ inputs.release_version || '1.0.7' }}
+          RELEASE_TAG: v${{ inputs.release_version }}
         run: |
           gh release create $env:RELEASE_TAG "$env:GITHUB_WORKSPACE\release-assets\Khadimi-Windows-win-x64.zip" "$env:GITHUB_WORKSPACE\release-assets\SHA256SUMS.txt" "$env:GITHUB_WORKSPACE\release-assets\latest.json" --repo loudply0-eng/khadimi-almoti-releases --title "Khadimi Al-Muti $env:RELEASE_TAG" --notes "Signed stable release. latest.json contains RSA-PSS/SHA-256 signed update metadata."
           if ($LASTEXITCODE -ne 0) {
