@@ -128,7 +128,7 @@ jobs:
               require(re.fullmatch('[0-9a-f]{64}',RECEIVER_POLICY_SHA) and v.get('INPUT_RECEIVER_POLICY_SHA')==RECEIVER_POLICY_SHA)
               pk=b64exact(v.get('INPUT_PUBLIC_KEY','')); require(len(pk)==32 and sha(pk)==KEY_FP)
               require(re.fullmatch('[0-9a-f]{64}',TRANSPORT_DESCRIPTOR_SHA) and re.fullmatch('[0-9a-f]{64}',HOST_KEY_SHA) and COMMAND=='khadimi-sealed-key-v1')
-              require(os.path.isfile('/usr/bin/openssl') and os.path.isfile('/usr/bin/ssh') and os.path.isfile('/usr/bin/python3'))
+              require(os.path.isfile('/usr/bin/openssl') and os.path.isfile('/usr/bin/ssh') and os.path.isfile('/usr/bin/ssh-keygen') and os.path.isfile('/usr/bin/python3'))
               require(any(x.split()[1:3]==['/dev/shm','tmpfs'] for x in open('/proc/mounts',encoding='ascii').read().splitlines()))
               lib=ctypes.util.find_library('sodium');require(lib is not None)
               sodium=C.CDLL(lib);require(sodium.sodium_init()>=0)
@@ -225,7 +225,7 @@ jobs:
               require(re.fullmatch('[0-9a-f]{64}',RECEIVER_POLICY_SHA) and v.get('INPUT_RECEIVER_POLICY_SHA')==RECEIVER_POLICY_SHA)
               pk=b64exact(v.get('INPUT_PUBLIC_KEY','')); require(len(pk)==32 and sha(pk)==KEY_FP)
               require(re.fullmatch('[0-9a-f]{64}',TRANSPORT_DESCRIPTOR_SHA) and re.fullmatch('[0-9a-f]{64}',HOST_KEY_SHA) and COMMAND=='khadimi-sealed-key-v1')
-              require(os.path.isfile('/usr/bin/openssl') and os.path.isfile('/usr/bin/ssh') and os.path.isfile('/usr/bin/python3'))
+              require(os.path.isfile('/usr/bin/openssl') and os.path.isfile('/usr/bin/ssh') and os.path.isfile('/usr/bin/ssh-keygen') and os.path.isfile('/usr/bin/python3'))
               require(any(x.split()[1:3]==['/dev/shm','tmpfs'] for x in open('/proc/mounts',encoding='ascii').read().splitlines()))
               lib=ctypes.util.find_library('sodium');require(lib is not None)
               sodium=C.CDLL(lib);require(sodium.sodium_init()>=0)
@@ -288,8 +288,29 @@ jobs:
                   if not process.stdin.closed:process.stdin.close()
                   if not process.stdout.closed:process.stdout.close()
           
+          def canonical_ephemeral_ssh_key(raw):
+              # gh secret set stdin strips terminal CR/LF. Only the disposable
+              # OpenSSH key gets one LF restored; original RSA bytes never change.
+              require(type(raw) is bytes and 128<=len(raw)<=4096)
+              require(re.fullmatch(rb'-----BEGIN OPENSSH PRIVATE KEY-----\n(?:[A-Za-z0-9+/=]+\n)+-----END OPENSSH PRIVATE KEY-----(?:\n)?',raw))
+              lines=raw.splitlines();body=b''.join(lines[1:-1])
+              blob=b64exact(body.decode('ascii'))
+              require(blob.startswith(b'openssh-key-v1\x00'))
+              # Only the exact unencrypted OpenSSH format is allowed.
+              require(blob[15:19]==b'\x00\x00\x00\x04' and blob[19:23]==b'none' and blob[23:27]==b'\x00\x00\x00\x04' and blob[27:31]==b'none')
+              return raw if raw.endswith(b'\n') else raw+b'\n'
+          
+          def verify_ephemeral_ssh_key(identity,env):
+              # No secret/public output is emitted; OpenSSH proves it can parse
+              # the exact RAM-only key before any network request.
+              p=subprocess.run(['/usr/bin/ssh-keygen','-y','-P','','-f',identity],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env=env,timeout=10)
+              require(p.returncode==0 and 1<=len(p.stdout)<=1024)
+              fields=p.stdout.decode('ascii').strip().split(' ')
+              require(len(fields)>=2 and fields[0]=='ssh-ed25519')
+              b=b64exact(fields[1]);require(len(b)==51 and b[:19]==b'\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20')
+          
           def send_once(wire,digest,ssh_key,known,transport):
-              require(128<=len(ssh_key)<=4096 and ssh_key.startswith(b'-----BEGIN OPENSSH PRIVATE KEY-----') and ssh_key.rstrip().endswith(b'-----END OPENSSH PRIVATE KEY-----'))
+              ssh_key=canonical_ephemeral_ssh_key(ssh_key)
               # Exactly one attempt, no fallback. Only temporary SSH credential goes to RAM-backed file; never original RSA.
               os.umask(0o077)
               with tempfile.TemporaryDirectory(prefix='khadimi-ssh-',dir='/dev/shm') as tmp:
@@ -297,6 +318,7 @@ jobs:
                   identity=tmp+'/identity';known_path=tmp+'/known_hosts'
                   create_private_file(identity,ssh_key);create_private_file(known_path,known)
                   env=dict(SAFE_ENV,HOME=tmp)
+                  verify_ephemeral_ssh_key(identity,env)
                   receipt=bounded_transport(ssh_arguments(identity,known_path,transport),wire,env)
                   expected=('KHADIMI_RECEIPT_V1 '+digest+'\n').encode('ascii')
                   require(secrets.compare_digest(receipt,expected))
@@ -304,20 +326,26 @@ jobs:
           
           def main():
               raw=b'';ssh_key=b''; encoded=b'';transport=None
+              stage='TRANSPORT_DESCRIPTOR'
               try:
                   # Pure in-memory transport validation happens before accessing original/SSH bytes or launching children.
                   encoded=os.environb.pop(b'MIGRATION_TRANSPORT_B64',b'')
                   transport,known=validate_transport(encoded)
+                  stage='PROTECTED_INPUTS'
                   raw=os.environb.pop(b'MIGRATION_ORIGINAL_PEM',b'')
                   ssh_key=os.environb.pop(b'MIGRATION_TEMP_SSH',b'')
+                  stage='PROTECTED_PREFLIGHT'
                   pk,sodium=preflight()
                   require(bool(raw) and bool(ssh_key))
+                  stage='ORIGINAL_IDENTITY_AND_SEAL'
                   ciphertext=seal_original(raw,pk,sodium,ORIGINAL_FP)
+                  stage='SEALED_ENVELOPE'
                   wire,digest=build_envelope(ciphertext)
+                  stage='EPHEMERAL_SSH_KEY_OR_TRANSPORT'
                   send_once(wire,digest,ssh_key,known,transport)
               except BaseException:
                   # Never log exceptions, child stdout/stderr, inputs or secret. No automatic replay on ambiguous failure.
-                  print('MIGRATION_STOPPED: inspect authenticated one-use receipt; never retry automatically.')
+                  print('MIGRATION_STOPPED_STAGE='+stage+'; inspect authenticated one-use receipt; never retry automatically.')
                   raise SystemExit(1) from None
               finally:
                   # References cleared; Python cannot guarantee VM memory zeroization. Runner disposal is required.
