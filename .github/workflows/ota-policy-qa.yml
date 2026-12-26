@@ -1,0 +1,158 @@
+# Credential-free policy fixtures only: not a private-source build, signer or publisher.
+name: Windows OTA policy QA (unsigned)
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "Exact 40-character lowercase candidate source commit (format check only)"
+        required: true
+        type: string
+      release_version:
+        description: "Proposed release version (format/order check only)"
+        required: true
+        type: string
+      minimum_supported_version:
+        description: "Proposed compatibility minimum"
+        required: true
+        type: string
+      prior_stable_version:
+        description: "Expected prior stable version; not looked up in this policy-only job"
+        required: true
+        type: string
+      prior_stable_manifest_sha256:
+        description: "Expected prior stable manifest digest; not fetched by this policy-only job"
+        required: true
+        type: string
+
+permissions: {}
+jobs:
+  policy:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Run isolated credential-free policy fixtures
+        shell: pwsh
+        env:
+          SOURCE_REF: ${{ inputs.source_ref }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          MINIMUM_SUPPORTED_VERSION: ${{ inputs.minimum_supported_version }}
+          PRIOR_STABLE_VERSION: ${{ inputs.prior_stable_version }}
+          PRIOR_STABLE_MANIFEST_SHA256: ${{ inputs.prior_stable_manifest_sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Assert-ReleaseRequest($r) {
+              $versionPattern = '^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$'
+              if ($r.source_ref -cnotmatch '^[a-f0-9]{40}$') { throw 'Exact lowercase 40-character source SHA required.' }
+              foreach ($field in @('release_version','minimum_supported_version','prior_stable_version')) {
+                  if ($r[$field] -cnotmatch $versionPattern) { throw "Invalid version field: $field" }
+              }
+              if ($r.prior_stable_manifest_sha256 -cnotmatch '^[a-f0-9]{64}$') { throw 'Exact previous stable manifest digest required.' }
+              if ([version]$r.release_version -le [version]$r.prior_stable_version) { throw 'Candidate must be newer than previous stable.' }
+              if ([version]$r.minimum_supported_version -gt [version]$r.prior_stable_version) { throw 'Minimum must support previous stable.' }
+          }
+          function Assert-PromotionFixture($candidate, $approved, $state) {
+              # Synthetic contract fixtures only. These flags stand for independently verified
+              # cryptographic evidence; a real promotion must perform those verifications.
+              Assert-ReleaseRequest $candidate
+              foreach ($field in @('builder_commit','target_commit')) {
+                  if ($candidate[$field] -cnotmatch '^[a-f0-9]{40}$') { throw "Invalid candidate commit: $field" }
+              }
+              foreach ($field in @('zip_sha256','signed_envelope_sha256','test_receipt_sha256')) {
+                  if ($candidate[$field] -cnotmatch '^[a-f0-9]{64}$') { throw "Invalid candidate digest: $field" }
+              }
+              foreach ($field in @('source_ref','release_version','minimum_supported_version','prior_stable_version','prior_stable_manifest_sha256','builder_commit','target_commit','zip_sha256','signed_envelope_sha256','test_receipt_sha256')) {
+                  if ($candidate[$field] -cne $approved[$field]) { throw "Immutable approved candidate mismatch: $field" }
+              }
+              if ($candidate.tag -cne ('v' + $candidate.release_version) -or $state.tag -cne $candidate.tag) { throw 'Exact versioned release tag required.' }
+              if ($state.target_commit -cne $candidate.target_commit -or $candidate.target_commit -cne $candidate.builder_commit) { throw 'Exact reviewed builder commit target required.' }
+              if ($state.tag_exists -ne $false -or $state.release_exists -ne $false) { throw 'Existing tag or release refused.' }
+              if ($state.live_version -cne $candidate.prior_stable_version -or $state.live_manifest_sha256 -cne $candidate.prior_stable_manifest_sha256) { throw 'Prior stable state changed.' }
+              if ($state.signature_verified -ne $true -or $state.receipt_verified -ne $true -or $state.owner_private_immutable_retention -ne $true) { throw 'Original signature, trusted receipt and immutable private retention must be independently verified.' }
+              if ($state.draft_manifest_sha256 -cne $candidate.signed_envelope_sha256 -or $state.draft_zip_sha256 -cne $candidate.zip_sha256) { throw 'Uploaded draft assets differ from immutable approved bytes.' }
+              if ($state.recheck_manifest_sha256 -cne $candidate.prior_stable_manifest_sha256 -or $state.recheck_live_version -cne $candidate.prior_stable_version) { throw 'Previous stable changed during draft staging.' }
+          }
+          function Expect-Fixture([string]$name, [bool]$expected, [scriptblock]$body) {
+              $actual = $true
+              try { & $body } catch { $actual = $false }
+              if ($actual -ne $expected) { throw "Unexpected fixture result: $name" }
+              $script:passed++
+              Write-Output "PASS $name"
+          }
+          $request = @{
+              source_ref = $env:SOURCE_REF
+              release_version = $env:RELEASE_VERSION
+              minimum_supported_version = $env:MINIMUM_SUPPORTED_VERSION
+              prior_stable_version = $env:PRIOR_STABLE_VERSION
+              prior_stable_manifest_sha256 = $env:PRIOR_STABLE_MANIFEST_SHA256
+          }
+          Assert-ReleaseRequest $request
+          $script:passed = 0
+          $valid = @{
+              source_ref='a'*40
+              release_version='1.0.8'
+              minimum_supported_version='1.0.7'
+              prior_stable_version='1.0.7'
+              prior_stable_manifest_sha256='1'*64
+              builder_commit='b'*40
+              target_commit='b'*40
+              zip_sha256='2'*64
+              signed_envelope_sha256='3'*64
+              test_receipt_sha256='4'*64
+              tag='v1.0.8'
+          }
+          $approved = $valid.Clone()
+          $state = @{
+              tag='v1.0.8'
+              target_commit='b'*40
+              tag_exists=$false
+              release_exists=$false
+              live_version='1.0.7'
+              live_manifest_sha256='1'*64
+              signature_verified=$true
+              receipt_verified=$true
+              owner_private_immutable_retention=$true
+              draft_manifest_sha256='3'*64
+              draft_zip_sha256='2'*64
+              recheck_manifest_sha256='1'*64
+              recheck_live_version='1.0.7'
+          }
+          Expect-Fixture 'valid_request' $true { Assert-ReleaseRequest $valid }
+          foreach ($case in @(
+              @{ name='missing_commit'; field='source_ref'; value='' },
+              @{ name='moving_ref'; field='source_ref'; value='main' },
+              @{ name='uppercase_commit'; field='source_ref'; value='A'*40 },
+              @{ name='invalid_version'; field='release_version'; value='1.0-beta' },
+              @{ name='same_stable'; field='release_version'; value='1.0.7' },
+              @{ name='old_stable'; field='release_version'; value='1.0.6' },
+              @{ name='unsupported_previous'; field='minimum_supported_version'; value='1.0.8' },
+              @{ name='malformed_prior_digest'; field='prior_stable_manifest_sha256'; value='bad' }
+          )) {
+              $bad=$valid.Clone(); $bad[$case.field]=$case.value
+              Expect-Fixture $case.name $false { Assert-ReleaseRequest $bad }
+          }
+          Expect-Fixture 'matching_immutable_fixture' $true { Assert-PromotionFixture $valid $approved $state }
+          foreach ($field in @('source_ref','builder_commit','target_commit','zip_sha256','signed_envelope_sha256','test_receipt_sha256','prior_stable_manifest_sha256')) {
+              $bad=$valid.Clone(); $bad[$field]='f'*$valid[$field].Length
+              Expect-Fixture ('changed_candidate_' + $field) $false { Assert-PromotionFixture $bad $approved $state }
+          }
+          foreach ($case in @(
+              @{ name='wrong_tag'; field='tag'; value='v1.0.9' },
+              @{ name='wrong_target'; field='target_commit'; value='e'*40 },
+              @{ name='existing_tag'; field='tag_exists'; value=$true },
+              @{ name='existing_release'; field='release_exists'; value=$true },
+              @{ name='changed_live_version'; field='live_version'; value='1.0.8' },
+              @{ name='changed_live_manifest'; field='live_manifest_sha256'; value='e'*64 },
+              @{ name='unverified_original_signature'; field='signature_verified'; value=$false },
+              @{ name='unverified_test_receipt'; field='receipt_verified'; value=$false },
+              @{ name='no_private_retention'; field='owner_private_immutable_retention'; value=$false },
+              @{ name='changed_uploaded_manifest'; field='draft_manifest_sha256'; value='e'*64 },
+              @{ name='changed_uploaded_zip'; field='draft_zip_sha256'; value='e'*64 },
+              @{ name='changed_final_stable_digest'; field='recheck_manifest_sha256'; value='e'*64 },
+              @{ name='changed_final_stable_version'; field='recheck_live_version'; value='1.0.8' }
+          )) {
+              $bad=$state.Clone(); $bad[$case.field]=$case.value
+              Expect-Fixture $case.name $false { Assert-PromotionFixture $valid $approved $bad }
+          }
+          Write-Output "POLICY_FIXTURES_PASS=$script:passed"
+          Write-Output 'POLICY QA ONLY: no source fetched, build, signer, package, artifact, network, or public release action.'
