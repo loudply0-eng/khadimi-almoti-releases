@@ -1,0 +1,252 @@
+# REVIEW ONLY -- no release signing, publication, source checkout or network transport.
+name: Khadimi protected destination identity proof
+on:
+  workflow_dispatch:
+    inputs:
+      expected_reviewed_sha:
+        required: true
+        type: string
+      challenge_nonce:
+        required: true
+        type: string
+      expected_migration_run_id:
+        required: true
+        type: string
+      confirmation:
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: khadimi-protected-destination-identity-proof
+  cancel-in-progress: false
+env:
+  EXPECTED_SHA: ${{ inputs.expected_reviewed_sha }}
+  PROOF_NONCE: ${{ inputs.challenge_nonce }}
+  EXPECTED_MIGRATION_RUN: ${{ inputs.expected_migration_run_id }}
+  CONFIRM: ${{ inputs.confirmation }}
+  CTX_SHA: ${{ github.sha }}
+  CTX_WORKFLOW_SHA: ${{ github.workflow_sha }}
+  CTX_REPO: ${{ github.repository }}
+  CTX_REPO_ID: ${{ github.repository_id }}
+  CTX_OWNER_ID: ${{ github.repository_owner_id }}
+  CTX_ACTOR_ID: ${{ github.actor_id }}
+  CTX_ACTOR: ${{ github.actor }}
+  CTX_TRIGGER_ACTOR: ${{ github.triggering_actor }}
+  CTX_EVENT: ${{ github.event_name }}
+  CTX_REF: ${{ github.ref }}
+  CTX_PROTECTED: ${{ github.ref_protected }}
+  CTX_WORKFLOW_REF: ${{ github.workflow_ref }}
+  CTX_ATTEMPT: ${{ github.run_attempt }}
+  CTX_RUN: ${{ github.run_id }}
+jobs:
+  preflight:
+    name: Credential-free disposable proof
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Verify fixed nonrelease challenge
+        shell: bash --noprofile --norc -e {0}
+        run: |
+          /usr/bin/python3 -I - <<'PYTHON'
+          """Reviewed destination-only nonrelease signing proof; no network or filesystem key."""
+          import base64, hashlib, json, os, re, subprocess
+          REPO="loudply0-eng/khadimi-almoti-releases"
+          REPO_ID="1468493536"; OWNER_ID="277810005"; ENV_ID="32215339708"
+          DESTINATION="KHADIMI_ORIGINAL_RELEASE_SIGNING_KEY"
+          MIGRATION_RUN="51982960291"
+          ORIGINAL_SPKI="ff946d0e8b88d2cdb82ca22adc81d46fddb8d080b42d2b7ab78aa8c1e7c42717"
+          WORKFLOW_REF=REPO+"/.github/workflows/khadimi-destination-identity-proof.yml@refs/heads/main"
+          DOMAIN=b"KHADIMI-ORIGINAL-ENV-IDENTITY-V1\x00"
+          SAFE_ENV={"PATH":"/usr/bin:/bin","LANG":"C","LC_ALL":"C"}
+          OPENSSL="/usr/bin/openssl"
+          def require(v):
+              if not v: raise RuntimeError("PROOF_REFUSED")
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          def canonical(v):return json.dumps(v,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode("ascii")
+          def context(env):
+              expected=env.get("EXPECTED_SHA","");nonce=env.get("PROOF_NONCE","")
+              require(re.fullmatch("[0-9a-f]{40}",expected) and env.get("CTX_SHA")==expected and env.get("CTX_WORKFLOW_SHA")==expected)
+              require(env.get("CTX_REPO")==REPO and env.get("CTX_REPO_ID")==REPO_ID and env.get("CTX_OWNER_ID")==OWNER_ID)
+              require(env.get("CTX_ACTOR_ID")==OWNER_ID and env.get("CTX_ACTOR")=="loudply0-eng" and env.get("CTX_TRIGGER_ACTOR")=="loudply0-eng")
+              require(env.get("CTX_EVENT")=="workflow_dispatch" and env.get("CTX_REF")=="refs/heads/main" and env.get("CTX_PROTECTED")=="true")
+              require(env.get("CTX_WORKFLOW_REF")==WORKFLOW_REF and env.get("CTX_ATTEMPT")=="1")
+              run=env.get("CTX_RUN","");require(re.fullmatch("[1-9][0-9]{0,19}",run) and run!=MIGRATION_RUN)
+              require(env.get("CONFIRM")=="VERIFY_DESTINATION_IDENTITY_ONLY" and env.get("RUNNER_DEBUG","")!="1")
+              require(env.get("EXPECTED_MIGRATION_RUN")==MIGRATION_RUN and re.fullmatch("[0-9a-f]{64}",nonce))
+              require(os.path.isfile(OPENSSL) and hasattr(os,"memfd_create") and hasattr(os,"MFD_CLOEXEC"))
+              return DOMAIN+canonical({"repo_id":REPO_ID,"environment_id":ENV_ID,"destination_secret":DESTINATION,
+                "migration_run":MIGRATION_RUN,"proof_run_id":run,"proof_workflow_sha":expected,"nonce":nonce})
+          def openssl(args,data,pass_fds=(),maximum=8192):
+              p=subprocess.run([OPENSSL,*args],input=data,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                               env=SAFE_ENV,pass_fds=pass_fds,timeout=20)
+              require(p.returncode==0 and 0<len(p.stdout)<=maximum)
+              return p.stdout
+          def memfd(data):
+              require(type(data) is bytes and 0<len(data)<=8192)
+              fd=os.memfd_create("khadimi-proof-memory",os.MFD_CLOEXEC)
+              try:
+                  sent=0
+                  while sent<len(data):
+                      n=os.write(fd,data[sent:]);require(n>0);sent+=n
+                  os.lseek(fd,0,os.SEEK_SET)
+                  return fd
+              except BaseException:
+                  os.close(fd);raise
+          def prove(pem,challenge,expected_pin):
+              require(type(pem) is bytes and 128<=len(pem)<=8192)
+              require(type(challenge) is bytes and challenge.startswith(DOMAIN) and len(challenge)<=1024)
+              require(re.fullmatch("[0-9a-f]{64}",expected_pin))
+              # Derive only public SPKI in memory; no key bytes leave process/anonymous FD.
+              der=openssl(["pkey","-passin","pass:","-pubout","-outform","DER"],pem,maximum=1024)
+              require(sha(der)==expected_pin)
+              keyfd=memfd(pem)
+              try:
+                  sig=openssl(["dgst","-sha256","-sign","/proc/self/fd/"+str(keyfd),"-passin","pass:",
+                               "-sigopt","rsa_padding_mode:pss","-sigopt","rsa_pss_saltlen:32","-sigopt","rsa_mgf1_md:sha256"],challenge,(keyfd,),384)
+              finally:os.close(keyfd)
+              require(len(sig)==384)
+              pubfd=memfd(der);sigfd=memfd(sig)
+              try:
+                  result=openssl(["dgst","-sha256","-verify","/proc/self/fd/"+str(pubfd),"-keyform","DER",
+                                  "-signature","/proc/self/fd/"+str(sigfd),"-sigopt","rsa_padding_mode:pss",
+                                  "-sigopt","rsa_pss_saltlen:32","-sigopt","rsa_mgf1_md:sha256"],challenge,(pubfd,sigfd),128)
+                  require(result.strip()==b"Verified OK")
+              finally:os.close(sigfd);os.close(pubfd)
+              return sig
+          def synthetic(challenge):
+              # Preflight uses disposable generated RSA3072 in memory, never destination secret.
+              pem=openssl(["genpkey","-algorithm","RSA","-pkeyopt","rsa_keygen_bits:3072"],b"")
+              der=openssl(["pkey","-pubout","-outform","DER"],pem,maximum=1024)
+              require(sha(der)!=ORIGINAL_SPKI)
+              require(len(prove(pem,challenge,sha(der)))==384)
+              print("CREDENTIAL_FREE_DESTINATION_PROOF_PREFLIGHT_PASSED")
+          def main(synthetic_mode):
+              pem=b""
+              try:
+                  challenge=context(os.environ)
+                  if synthetic_mode:
+                      require(b"PROOF_DESTINATION_PEM" not in os.environb)
+                      synthetic(challenge)
+                  else:
+                      pem=os.environb.pop(b"PROOF_DESTINATION_PEM",b"")
+                      sig=prove(pem,challenge,ORIGINAL_SPKI)
+                      # Signature of a nonrelease domain-separated challenge only; public result.
+                      print("DESTINATION_PROOF_SPKI_SHA256="+ORIGINAL_SPKI)
+                      print("DESTINATION_PROOF_CHALLENGE_SHA256="+sha(challenge))
+                      print("DESTINATION_PROOF_SIGNATURE_BASE64="+base64.b64encode(sig).decode("ascii"))
+                      print("DESTINATION_ONLY_IDENTITY_PROOF_PASSED")
+              except BaseException:
+                  print("DESTINATION_PROOF_STOPPED_NO_RETRY")
+                  raise SystemExit(1) from None
+              finally:
+                  os.environb.pop(b"PROOF_DESTINATION_PEM",None);pem=b""
+          main(True)
+          PYTHON
+  prove:
+    name: Owner-approved destination-only identity
+    needs: preflight
+    if: ${{ needs.preflight.result == 'success' && github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == 1 }}
+    environment: khadimi-original-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Verify fixed nonrelease challenge
+        shell: bash --noprofile --norc -e {0}
+        env:
+          PROOF_DESTINATION_PEM: ${{ secrets.KHADIMI_ORIGINAL_RELEASE_SIGNING_KEY }}
+        run: |
+          /usr/bin/python3 -I - <<'PYTHON'
+          """Reviewed destination-only nonrelease signing proof; no network or filesystem key."""
+          import base64, hashlib, json, os, re, subprocess
+          REPO="loudply0-eng/khadimi-almoti-releases"
+          REPO_ID="1468493536"; OWNER_ID="277810005"; ENV_ID="32215339708"
+          DESTINATION="KHADIMI_ORIGINAL_RELEASE_SIGNING_KEY"
+          MIGRATION_RUN="51982960291"
+          ORIGINAL_SPKI="ff946d0e8b88d2cdb82ca22adc81d46fddb8d080b42d2b7ab78aa8c1e7c42717"
+          WORKFLOW_REF=REPO+"/.github/workflows/khadimi-destination-identity-proof.yml@refs/heads/main"
+          DOMAIN=b"KHADIMI-ORIGINAL-ENV-IDENTITY-V1\x00"
+          SAFE_ENV={"PATH":"/usr/bin:/bin","LANG":"C","LC_ALL":"C"}
+          OPENSSL="/usr/bin/openssl"
+          def require(v):
+              if not v: raise RuntimeError("PROOF_REFUSED")
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          def canonical(v):return json.dumps(v,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode("ascii")
+          def context(env):
+              expected=env.get("EXPECTED_SHA","");nonce=env.get("PROOF_NONCE","")
+              require(re.fullmatch("[0-9a-f]{40}",expected) and env.get("CTX_SHA")==expected and env.get("CTX_WORKFLOW_SHA")==expected)
+              require(env.get("CTX_REPO")==REPO and env.get("CTX_REPO_ID")==REPO_ID and env.get("CTX_OWNER_ID")==OWNER_ID)
+              require(env.get("CTX_ACTOR_ID")==OWNER_ID and env.get("CTX_ACTOR")=="loudply0-eng" and env.get("CTX_TRIGGER_ACTOR")=="loudply0-eng")
+              require(env.get("CTX_EVENT")=="workflow_dispatch" and env.get("CTX_REF")=="refs/heads/main" and env.get("CTX_PROTECTED")=="true")
+              require(env.get("CTX_WORKFLOW_REF")==WORKFLOW_REF and env.get("CTX_ATTEMPT")=="1")
+              run=env.get("CTX_RUN","");require(re.fullmatch("[1-9][0-9]{0,19}",run) and run!=MIGRATION_RUN)
+              require(env.get("CONFIRM")=="VERIFY_DESTINATION_IDENTITY_ONLY" and env.get("RUNNER_DEBUG","")!="1")
+              require(env.get("EXPECTED_MIGRATION_RUN")==MIGRATION_RUN and re.fullmatch("[0-9a-f]{64}",nonce))
+              require(os.path.isfile(OPENSSL) and hasattr(os,"memfd_create") and hasattr(os,"MFD_CLOEXEC"))
+              return DOMAIN+canonical({"repo_id":REPO_ID,"environment_id":ENV_ID,"destination_secret":DESTINATION,
+                "migration_run":MIGRATION_RUN,"proof_run_id":run,"proof_workflow_sha":expected,"nonce":nonce})
+          def openssl(args,data,pass_fds=(),maximum=8192):
+              p=subprocess.run([OPENSSL,*args],input=data,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                               env=SAFE_ENV,pass_fds=pass_fds,timeout=20)
+              require(p.returncode==0 and 0<len(p.stdout)<=maximum)
+              return p.stdout
+          def memfd(data):
+              require(type(data) is bytes and 0<len(data)<=8192)
+              fd=os.memfd_create("khadimi-proof-memory",os.MFD_CLOEXEC)
+              try:
+                  sent=0
+                  while sent<len(data):
+                      n=os.write(fd,data[sent:]);require(n>0);sent+=n
+                  os.lseek(fd,0,os.SEEK_SET)
+                  return fd
+              except BaseException:
+                  os.close(fd);raise
+          def prove(pem,challenge,expected_pin):
+              require(type(pem) is bytes and 128<=len(pem)<=8192)
+              require(type(challenge) is bytes and challenge.startswith(DOMAIN) and len(challenge)<=1024)
+              require(re.fullmatch("[0-9a-f]{64}",expected_pin))
+              # Derive only public SPKI in memory; no key bytes leave process/anonymous FD.
+              der=openssl(["pkey","-passin","pass:","-pubout","-outform","DER"],pem,maximum=1024)
+              require(sha(der)==expected_pin)
+              keyfd=memfd(pem)
+              try:
+                  sig=openssl(["dgst","-sha256","-sign","/proc/self/fd/"+str(keyfd),"-passin","pass:",
+                               "-sigopt","rsa_padding_mode:pss","-sigopt","rsa_pss_saltlen:32","-sigopt","rsa_mgf1_md:sha256"],challenge,(keyfd,),384)
+              finally:os.close(keyfd)
+              require(len(sig)==384)
+              pubfd=memfd(der);sigfd=memfd(sig)
+              try:
+                  result=openssl(["dgst","-sha256","-verify","/proc/self/fd/"+str(pubfd),"-keyform","DER",
+                                  "-signature","/proc/self/fd/"+str(sigfd),"-sigopt","rsa_padding_mode:pss",
+                                  "-sigopt","rsa_pss_saltlen:32","-sigopt","rsa_mgf1_md:sha256"],challenge,(pubfd,sigfd),128)
+                  require(result.strip()==b"Verified OK")
+              finally:os.close(sigfd);os.close(pubfd)
+              return sig
+          def synthetic(challenge):
+              # Preflight uses disposable generated RSA3072 in memory, never destination secret.
+              pem=openssl(["genpkey","-algorithm","RSA","-pkeyopt","rsa_keygen_bits:3072"],b"")
+              der=openssl(["pkey","-pubout","-outform","DER"],pem,maximum=1024)
+              require(sha(der)!=ORIGINAL_SPKI)
+              require(len(prove(pem,challenge,sha(der)))==384)
+              print("CREDENTIAL_FREE_DESTINATION_PROOF_PREFLIGHT_PASSED")
+          def main(synthetic_mode):
+              pem=b""
+              try:
+                  challenge=context(os.environ)
+                  if synthetic_mode:
+                      require(b"PROOF_DESTINATION_PEM" not in os.environb)
+                      synthetic(challenge)
+                  else:
+                      pem=os.environb.pop(b"PROOF_DESTINATION_PEM",b"")
+                      sig=prove(pem,challenge,ORIGINAL_SPKI)
+                      # Signature of a nonrelease domain-separated challenge only; public result.
+                      print("DESTINATION_PROOF_SPKI_SHA256="+ORIGINAL_SPKI)
+                      print("DESTINATION_PROOF_CHALLENGE_SHA256="+sha(challenge))
+                      print("DESTINATION_PROOF_SIGNATURE_BASE64="+base64.b64encode(sig).decode("ascii"))
+                      print("DESTINATION_ONLY_IDENTITY_PROOF_PASSED")
+              except BaseException:
+                  print("DESTINATION_PROOF_STOPPED_NO_RETRY")
+                  raise SystemExit(1) from None
+              finally:
+                  os.environb.pop(b"PROOF_DESTINATION_PEM",None);pem=b""
+          main(False)
+          PYTHON
