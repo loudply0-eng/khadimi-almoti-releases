@@ -2,10 +2,8 @@ name: Khadimi Windows Build
 
 run-name: "Khadimi Windows Build #${{ github.run_number }}"
 
+# Historical manual-only path: no implicit private build on main pushes.
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
     inputs:
       source_ref:

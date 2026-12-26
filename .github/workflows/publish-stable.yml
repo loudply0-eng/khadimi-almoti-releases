@@ -4,10 +4,8 @@ name: Build and Sign Stable Release
 
 run-name: "Khadimi Stable Release ${{ inputs.release_version || '1.0.7' }}"
 
+# Historical manual-only path: no implicit signing on main pushes.
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
     inputs:
       release_version:
