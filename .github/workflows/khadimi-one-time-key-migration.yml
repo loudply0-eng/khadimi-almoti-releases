@@ -1,0 +1,327 @@
+# REVIEW ONLY: transport descriptor and receiver hashes pinned; actual transport details restricted to reviewed environment.
+# DO NOT MERGE OR DISPATCH until root review, main policy and legacy trigger retirement proven.
+name: Khadimi one-time sealed migration
+on:
+  workflow_dispatch:
+    inputs:
+      expected_reviewed_sha:
+        required: true
+        type: string
+        description: Exact independently reviewed protected main commit
+      environment_public_key_b64:
+        required: true
+        type: string
+        description: Owner-fetched public X25519 environment key only
+      environment_key_id:
+        required: true
+        type: string
+        description: Exact pinned public transport key ID
+      environment_key_sha256:
+        required: true
+        type: string
+        description: Exact pinned public transport key SHA256
+      receiver_policy_sha256:
+        required: true
+        type: string
+        description: Independently reviewed receiver policy hash (must equal fixed reviewed pin)
+      confirmation:
+        required: true
+        type: string
+        description: MIGRATE_ONCE_CIPHERTEXT_ONLY
+permissions: {}
+concurrency:
+  group: khadimi-original-signing-one-time-migration
+  cancel-in-progress: false
+env:
+  EXPECTED_SHA: ${{ inputs.expected_reviewed_sha }}
+  INPUT_PUBLIC_KEY: ${{ inputs.environment_public_key_b64 }}
+  INPUT_KEY_ID: ${{ inputs.environment_key_id }}
+  INPUT_KEY_FP: ${{ inputs.environment_key_sha256 }}
+  INPUT_RECEIVER_POLICY_SHA: ${{ inputs.receiver_policy_sha256 }}
+  CONFIRM: ${{ inputs.confirmation }}
+  CTX_SHA: ${{ github.sha }}
+  CTX_WORKFLOW_SHA: ${{ github.workflow_sha }}
+  CTX_REPO: ${{ github.repository }}
+  CTX_REPO_ID: ${{ github.repository_id }}
+  CTX_OWNER_ID: ${{ github.repository_owner_id }}
+  CTX_ACTOR_ID: ${{ github.actor_id }}
+  CTX_ACTOR: ${{ github.actor }}
+  CTX_TRIGGER_ACTOR: ${{ github.triggering_actor }}
+  CTX_EVENT: ${{ github.event_name }}
+  CTX_REF: ${{ github.ref }}
+  CTX_PROTECTED: ${{ github.ref_protected }}
+  CTX_WORKFLOW_REF: ${{ github.workflow_ref }}
+  CTX_ATTEMPT: ${{ github.run_attempt }}
+  CTX_RUN: ${{ github.run_id }}
+jobs:
+  preflight:
+    name: Credential-free policy and toolchain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Check independently pinned metadata and installed tools
+        shell: bash --noprofile --norc -e {0}
+        run: |
+          /usr/bin/python3 -I - <<'PYTHON'
+          import base64, ctypes as C, ctypes.util, hashlib, json, os, re, secrets, selectors, stat, subprocess, tempfile, time
+          
+          REPO='loudply0-eng/khadimi-almoti-releases'
+          REPO_ID='1468493536'; OWNER_ID='277810005'
+          ENV_ID='32215339708'; ENV_NAME='khadimi-original-signing'
+          KEY_ID='3380204578043523366'
+          KEY_FP='71eb76311b9d6be04b23ec6607c2e5afcc7198778a8cb1e41d9c8bb667e157bf'
+          ORIGINAL_FP='ff946d0e8b88d2cdb82ca22adc81d46fddb8d080b42d2b7ab78aa8c1e7c42717'
+          PATH_REF=REPO+'/.github/workflows/khadimi-one-time-key-migration.yml@refs/heads/main'
+          OLD_SECRET='KHADIMI_RELEASE_SIGNING_KEY'
+          NEW_SECRET='KHADIMI_ORIGINAL_RELEASE_SIGNING_KEY'
+          # Independently reviewed transport descriptor and host-key hashes only; actual route confined to protected environment.
+          TRANSPORT_DESCRIPTOR_SHA='8f486ccb3a42e8164324d6907aee1fbff31b659507adbcdd55e19cd6cf4cd601'
+          HOST_KEY_SHA='b9811627798c29e88eea246996843c2f9d1e69a5fcfd301ef066111c3a207342'
+          COMMAND='khadimi-sealed-key-v1'
+          RECEIVER_POLICY_SHA='8c5c429acbefd283063d7e0fa643cfd4200252b78143a15f3a97fd8942b6e6c0'
+          SAFE_ENV={'PATH':'/usr/bin:/bin','LANG':'C','LC_ALL':'C'}
+          MAX_ENVELOPE=16384
+          
+          def require(ok):
+              if not ok: raise RuntimeError('POLICY_REJECTED')
+          
+          def sha(x): return hashlib.sha256(x).hexdigest()
+          
+          def b64exact(s):
+              b=base64.b64decode(s,validate=True)
+              require(base64.b64encode(b).decode('ascii')==s)
+              return b
+          
+          def duplicate_free(pairs):
+              obj={}
+              for k,v in pairs:
+                  require(k not in obj);obj[k]=v
+              return obj
+          
+          def validate_transport(encoded):
+              require(type(encoded) is bytes and 1<=len(encoded)<=4096)
+              raw=b64exact(encoded.decode('ascii'));require(1<=len(raw)<=2048 and sha(raw)==TRANSPORT_DESCRIPTOR_SHA)
+              obj=json.loads(raw.decode('ascii'),object_pairs_hook=duplicate_free)
+              require(type(obj) is dict and set(obj)=={'host','port','account','known_hosts_row','command'})
+              require(json.dumps(obj,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode('ascii')==raw)
+              host=obj['host']; port=obj['port']; account=obj['account']; row=obj['known_hosts_row']
+              require(type(host) is str and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.-]{0,253}',host))
+              require(type(account) is str and re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}',account))
+              require(type(port) is int and 1<=port<=65535 and obj['command']==COMMAND)
+              require(type(row) is str and len(row)<=1024)
+              hostname=host if port==22 else f'[{host}]:{port}'
+              fields=row.split(' ');require(len(fields)==3 and fields[0]==hostname and fields[1]=='ssh-ed25519')
+              blob=b64exact(fields[2]);require(len(blob)==51 and blob[:4]==b'\x00\x00\x00\x0b' and blob[4:15]==b'ssh-ed25519' and blob[15:19]==b'\x00\x00\x00\x20')
+              require(sha(blob)==HOST_KEY_SHA)
+              return obj,(row+'\n').encode('ascii')
+          
+          def preflight():
+              v=os.environ
+              expected=v.get('EXPECTED_SHA','')
+              require(re.fullmatch('[0-9a-f]{40}',expected) and v.get('CTX_SHA')==expected and v.get('CTX_WORKFLOW_SHA')==expected)
+              require(v.get('CTX_REPO')==REPO and v.get('CTX_REPO_ID')==REPO_ID and v.get('CTX_OWNER_ID')==OWNER_ID)
+              require(v.get('CTX_ACTOR_ID')==OWNER_ID and v.get('CTX_ACTOR')=='loudply0-eng' and v.get('CTX_TRIGGER_ACTOR')=='loudply0-eng')
+              require(v.get('CTX_EVENT')=='workflow_dispatch' and v.get('CTX_REF')=='refs/heads/main' and v.get('CTX_PROTECTED')=='true')
+              require(v.get('CTX_WORKFLOW_REF')==PATH_REF and v.get('CTX_ATTEMPT')=='1' and re.fullmatch('[1-9][0-9]{0,19}',v.get('CTX_RUN','')))
+              require(v.get('CONFIRM')=='MIGRATE_ONCE_CIPHERTEXT_ONLY' and v.get('RUNNER_DEBUG','')!='1')
+              require(v.get('INPUT_KEY_ID')==KEY_ID and v.get('INPUT_KEY_FP')==KEY_FP)
+              require(re.fullmatch('[0-9a-f]{64}',RECEIVER_POLICY_SHA) and v.get('INPUT_RECEIVER_POLICY_SHA')==RECEIVER_POLICY_SHA)
+              pk=b64exact(v.get('INPUT_PUBLIC_KEY','')); require(len(pk)==32 and sha(pk)==KEY_FP)
+              require(re.fullmatch('[0-9a-f]{64}',TRANSPORT_DESCRIPTOR_SHA) and re.fullmatch('[0-9a-f]{64}',HOST_KEY_SHA) and COMMAND=='khadimi-sealed-key-v1')
+              require(os.path.isfile('/usr/bin/openssl') and os.path.isfile('/usr/bin/ssh') and os.path.isfile('/usr/bin/python3'))
+              require(any(x.split()[1:3]==['/dev/shm','tmpfs'] for x in open('/proc/mounts',encoding='ascii').read().splitlines()))
+              lib=ctypes.util.find_library('sodium');require(lib is not None)
+              sodium=C.CDLL(lib);require(sodium.sodium_init()>=0)
+              require(sodium.crypto_box_publickeybytes()==32 and sodium.crypto_box_sealbytes()==48)
+              sodium.crypto_box_seal.argtypes=[C.c_void_p,C.c_void_p,C.c_ulonglong,C.c_void_p]
+              for cmd in (['/usr/bin/openssl','version'],['/usr/bin/ssh','-V']):
+                  require(subprocess.run(cmd,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env=SAFE_ENV,timeout=10).returncode==0)
+              return pk,sodium
+          try:
+              preflight()
+          except BaseException:
+              print('PREFLIGHT_STOPPED: incomplete or mismatched independently reviewed metadata or toolchain.')
+              raise SystemExit(1) from None
+          print('CREDENTIAL_FREE_PREFLIGHT_PASSED')
+          PYTHON
+  migrate:
+    name: Owner-approved single ciphertext transfer
+    needs: preflight
+    if: ${{ needs.preflight.result == 'success' && github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == 1 }}
+    environment: khadimi-original-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Seal original bytes and send exactly one ciphertext envelope
+        shell: bash --noprofile --norc -e {0}
+        env:
+          MIGRATION_ORIGINAL_PEM: ${{ secrets.KHADIMI_RELEASE_SIGNING_KEY }}
+          MIGRATION_TEMP_SSH: ${{ secrets.KHADIMI_MIGRATION_SSH_KEY_20261226 }}
+          MIGRATION_TRANSPORT_B64: ${{ secrets.KHADIMI_MIGRATION_TRANSPORT_B64 }}
+        run: |
+          /usr/bin/python3 -I - <<'PYTHON'
+          import base64, ctypes as C, ctypes.util, hashlib, json, os, re, secrets, selectors, stat, subprocess, tempfile, time
+          
+          REPO='loudply0-eng/khadimi-almoti-releases'
+          REPO_ID='1468493536'; OWNER_ID='277810005'
+          ENV_ID='32215339708'; ENV_NAME='khadimi-original-signing'
+          KEY_ID='3380204578043523366'
+          KEY_FP='71eb76311b9d6be04b23ec6607c2e5afcc7198778a8cb1e41d9c8bb667e157bf'
+          ORIGINAL_FP='ff946d0e8b88d2cdb82ca22adc81d46fddb8d080b42d2b7ab78aa8c1e7c42717'
+          PATH_REF=REPO+'/.github/workflows/khadimi-one-time-key-migration.yml@refs/heads/main'
+          OLD_SECRET='KHADIMI_RELEASE_SIGNING_KEY'
+          NEW_SECRET='KHADIMI_ORIGINAL_RELEASE_SIGNING_KEY'
+          # Independently reviewed transport descriptor and host-key hashes only; actual route confined to protected environment.
+          TRANSPORT_DESCRIPTOR_SHA='8f486ccb3a42e8164324d6907aee1fbff31b659507adbcdd55e19cd6cf4cd601'
+          HOST_KEY_SHA='b9811627798c29e88eea246996843c2f9d1e69a5fcfd301ef066111c3a207342'
+          COMMAND='khadimi-sealed-key-v1'
+          RECEIVER_POLICY_SHA='8c5c429acbefd283063d7e0fa643cfd4200252b78143a15f3a97fd8942b6e6c0'
+          SAFE_ENV={'PATH':'/usr/bin:/bin','LANG':'C','LC_ALL':'C'}
+          MAX_ENVELOPE=16384
+          
+          def require(ok):
+              if not ok: raise RuntimeError('POLICY_REJECTED')
+          
+          def sha(x): return hashlib.sha256(x).hexdigest()
+          
+          def b64exact(s):
+              b=base64.b64decode(s,validate=True)
+              require(base64.b64encode(b).decode('ascii')==s)
+              return b
+          
+          def duplicate_free(pairs):
+              obj={}
+              for k,v in pairs:
+                  require(k not in obj);obj[k]=v
+              return obj
+          
+          def validate_transport(encoded):
+              require(type(encoded) is bytes and 1<=len(encoded)<=4096)
+              raw=b64exact(encoded.decode('ascii'));require(1<=len(raw)<=2048 and sha(raw)==TRANSPORT_DESCRIPTOR_SHA)
+              obj=json.loads(raw.decode('ascii'),object_pairs_hook=duplicate_free)
+              require(type(obj) is dict and set(obj)=={'host','port','account','known_hosts_row','command'})
+              require(json.dumps(obj,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode('ascii')==raw)
+              host=obj['host']; port=obj['port']; account=obj['account']; row=obj['known_hosts_row']
+              require(type(host) is str and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.-]{0,253}',host))
+              require(type(account) is str and re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}',account))
+              require(type(port) is int and 1<=port<=65535 and obj['command']==COMMAND)
+              require(type(row) is str and len(row)<=1024)
+              hostname=host if port==22 else f'[{host}]:{port}'
+              fields=row.split(' ');require(len(fields)==3 and fields[0]==hostname and fields[1]=='ssh-ed25519')
+              blob=b64exact(fields[2]);require(len(blob)==51 and blob[:4]==b'\x00\x00\x00\x0b' and blob[4:15]==b'ssh-ed25519' and blob[15:19]==b'\x00\x00\x00\x20')
+              require(sha(blob)==HOST_KEY_SHA)
+              return obj,(row+'\n').encode('ascii')
+          
+          def preflight():
+              v=os.environ
+              expected=v.get('EXPECTED_SHA','')
+              require(re.fullmatch('[0-9a-f]{40}',expected) and v.get('CTX_SHA')==expected and v.get('CTX_WORKFLOW_SHA')==expected)
+              require(v.get('CTX_REPO')==REPO and v.get('CTX_REPO_ID')==REPO_ID and v.get('CTX_OWNER_ID')==OWNER_ID)
+              require(v.get('CTX_ACTOR_ID')==OWNER_ID and v.get('CTX_ACTOR')=='loudply0-eng' and v.get('CTX_TRIGGER_ACTOR')=='loudply0-eng')
+              require(v.get('CTX_EVENT')=='workflow_dispatch' and v.get('CTX_REF')=='refs/heads/main' and v.get('CTX_PROTECTED')=='true')
+              require(v.get('CTX_WORKFLOW_REF')==PATH_REF and v.get('CTX_ATTEMPT')=='1' and re.fullmatch('[1-9][0-9]{0,19}',v.get('CTX_RUN','')))
+              require(v.get('CONFIRM')=='MIGRATE_ONCE_CIPHERTEXT_ONLY' and v.get('RUNNER_DEBUG','')!='1')
+              require(v.get('INPUT_KEY_ID')==KEY_ID and v.get('INPUT_KEY_FP')==KEY_FP)
+              require(re.fullmatch('[0-9a-f]{64}',RECEIVER_POLICY_SHA) and v.get('INPUT_RECEIVER_POLICY_SHA')==RECEIVER_POLICY_SHA)
+              pk=b64exact(v.get('INPUT_PUBLIC_KEY','')); require(len(pk)==32 and sha(pk)==KEY_FP)
+              require(re.fullmatch('[0-9a-f]{64}',TRANSPORT_DESCRIPTOR_SHA) and re.fullmatch('[0-9a-f]{64}',HOST_KEY_SHA) and COMMAND=='khadimi-sealed-key-v1')
+              require(os.path.isfile('/usr/bin/openssl') and os.path.isfile('/usr/bin/ssh') and os.path.isfile('/usr/bin/python3'))
+              require(any(x.split()[1:3]==['/dev/shm','tmpfs'] for x in open('/proc/mounts',encoding='ascii').read().splitlines()))
+              lib=ctypes.util.find_library('sodium');require(lib is not None)
+              sodium=C.CDLL(lib);require(sodium.sodium_init()>=0)
+              require(sodium.crypto_box_publickeybytes()==32 and sodium.crypto_box_sealbytes()==48)
+              sodium.crypto_box_seal.argtypes=[C.c_void_p,C.c_void_p,C.c_ulonglong,C.c_void_p]
+              for cmd in (['/usr/bin/openssl','version'],['/usr/bin/ssh','-V']):
+                  require(subprocess.run(cmd,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env=SAFE_ENV,timeout=10).returncode==0)
+              return pk,sodium
+          def seal_original(raw,pk,sodium,expected_spki):
+              require(128 <= len(raw) <= 8192)
+              public=subprocess.run(['/usr/bin/openssl','pkey','-pubout','-outform','DER'],input=raw,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env=SAFE_ENV,timeout=10)
+              require(public.returncode==0 and sha(public.stdout)==expected_spki)
+              out=C.create_string_buffer(len(raw)+48)
+              require(sodium.crypto_box_seal(out,raw,len(raw),pk)==0)
+              return out.raw
+          
+          def build_envelope(ciphertext):
+              v=os.environ
+              payload={'schema':'khadimi-sealed-migration-v1','repo_id':REPO_ID,'owner_id':OWNER_ID,'environment_id':ENV_ID,'ref':'refs/heads/main','workflow_sha':v['CTX_WORKFLOW_SHA'],'run_id':v['CTX_RUN'],'attempt':1,'key_id':KEY_ID,'source_secret':OLD_SECRET,'destination_secret':NEW_SECRET,'receiver_policy_sha256':RECEIVER_POLICY_SHA,'ciphertext':base64.b64encode(ciphertext).decode('ascii'),'sha256':sha(ciphertext)}
+              wire=json.dumps(payload,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode('ascii');require(len(wire)<=MAX_ENVELOPE)
+              return wire,payload['sha256']
+          
+          def create_private_file(path,data):
+              fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+              with os.fdopen(fd,'wb') as f: f.write(data);f.flush()
+              require(stat.S_IMODE(os.stat(path,follow_symlinks=False).st_mode)==0o600)
+          
+          def ssh_arguments(identity,known,transport):
+              opts=['BatchMode=yes','IdentitiesOnly=yes','IdentityAgent=none','StrictHostKeyChecking=yes','GlobalKnownHostsFile=/dev/null','UserKnownHostsFile='+known,'HostKeyAlgorithms=ssh-ed25519','UpdateHostKeys=no','VerifyHostKeyDNS=no','ClearAllForwardings=yes','ForwardAgent=no','ForwardX11=no','RequestTTY=no','PermitLocalCommand=no','ProxyCommand=none','ProxyJump=none','PasswordAuthentication=no','KbdInteractiveAuthentication=no','PreferredAuthentications=publickey','ConnectTimeout=10','ServerAliveInterval=5','ServerAliveCountMax=2']
+              args=['/usr/bin/ssh','-F','/dev/null','-T','-p',str(transport['port']),'-i',identity]
+              for opt in opts: args+=['-o',opt]
+              return args+['--',transport['account']+'@'+transport['host'],COMMAND]
+          
+          def bounded_transport(args,wire,env,deadline_seconds=30):
+              require(len(wire)<=MAX_ENVELOPE)
+              process=subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env=env)
+              until=time.monotonic()+deadline_seconds; sent=0; response=bytearray()
+              try:
+                  with selectors.DefaultSelector() as sel:
+                      os.set_blocking(process.stdin.fileno(),False);os.set_blocking(process.stdout.fileno(),False)
+                      sel.register(process.stdin,selectors.EVENT_WRITE,'send');sel.register(process.stdout,selectors.EVENT_READ,'receipt')
+                      while sel.get_map():
+                          remaining=until-time.monotonic();require(remaining>0)
+                          events=sel.select(remaining);require(bool(events))
+                          for key,_ in events:
+                              if key.data=='send':
+                                  try: sent+=os.write(process.stdin.fileno(),wire[sent:])
+                                  except BlockingIOError: continue
+                                  if sent==len(wire):sel.unregister(process.stdin);process.stdin.close()
+                              else:
+                                  try: chunk=os.read(process.stdout.fileno(),257-len(response))
+                                  except BlockingIOError: continue
+                                  if not chunk:sel.unregister(process.stdout);process.stdout.close()
+                                  else:response.extend(chunk);require(len(response)<=256)
+                  remaining=until-time.monotonic();require(remaining>0 and sent==len(wire))
+                  code=process.wait(timeout=remaining);require(code==0)
+                  return bytes(response)
+              finally:
+                  if process.poll() is None:process.kill();process.wait(timeout=5)
+                  if not process.stdin.closed:process.stdin.close()
+                  if not process.stdout.closed:process.stdout.close()
+          
+          def send_once(wire,digest,ssh_key,known,transport):
+              require(128<=len(ssh_key)<=4096 and ssh_key.startswith(b'-----BEGIN OPENSSH PRIVATE KEY-----') and ssh_key.rstrip().endswith(b'-----END OPENSSH PRIVATE KEY-----'))
+              # Exactly one attempt, no fallback. Only temporary SSH credential goes to RAM-backed file; never original RSA.
+              os.umask(0o077)
+              with tempfile.TemporaryDirectory(prefix='khadimi-ssh-',dir='/dev/shm') as tmp:
+                  require(stat.S_IMODE(os.stat(tmp).st_mode)==0o700)
+                  identity=tmp+'/identity';known_path=tmp+'/known_hosts'
+                  create_private_file(identity,ssh_key);create_private_file(known_path,known)
+                  env=dict(SAFE_ENV,HOME=tmp)
+                  receipt=bounded_transport(ssh_arguments(identity,known_path,transport),wire,env)
+                  expected=('KHADIMI_RECEIPT_V1 '+digest+'\n').encode('ascii')
+                  require(secrets.compare_digest(receipt,expected))
+              print('CIPHERTEXT_RECEIPT_SHA256='+digest)
+          
+          def main():
+              raw=b'';ssh_key=b''; encoded=b'';transport=None
+              try:
+                  # Pure in-memory transport validation happens before accessing original/SSH bytes or launching children.
+                  encoded=os.environb.pop(b'MIGRATION_TRANSPORT_B64',b'')
+                  transport,known=validate_transport(encoded)
+                  raw=os.environb.pop(b'MIGRATION_ORIGINAL_PEM',b'')
+                  ssh_key=os.environb.pop(b'MIGRATION_TEMP_SSH',b'')
+                  pk,sodium=preflight()
+                  require(bool(raw) and bool(ssh_key))
+                  ciphertext=seal_original(raw,pk,sodium,ORIGINAL_FP)
+                  wire,digest=build_envelope(ciphertext)
+                  send_once(wire,digest,ssh_key,known,transport)
+              except BaseException:
+                  # Never log exceptions, child stdout/stderr, inputs or secret. No automatic replay on ambiguous failure.
+                  print('MIGRATION_STOPPED: inspect authenticated one-use receipt; never retry automatically.')
+                  raise SystemExit(1) from None
+              finally:
+                  # References cleared; Python cannot guarantee VM memory zeroization. Runner disposal is required.
+                  os.environb.pop(b'MIGRATION_TRANSPORT_B64',None);os.environb.pop(b'MIGRATION_ORIGINAL_PEM',None);os.environb.pop(b'MIGRATION_TEMP_SSH',None)
+                  raw=b'';ssh_key=b'';encoded=b'';transport=None
+          if __name__=='__main__':main()
+          PYTHON
