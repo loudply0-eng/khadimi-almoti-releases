@@ -1,0 +1,162 @@
+# REVIEW ONLY. Exact private commit and independently verified QA environment must be bound before dispatch.
+name: Khadimi native observation qualification (no release)
+on:
+  workflow_dispatch:
+    inputs:
+      expected_reviewed_workflow_sha:
+        required: true
+        type: string
+      confirmation:
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: khadimi-native-observation-qa
+  cancel-in-progress: false
+env:
+  APPROVED_PRIVATE_SOURCE_COMMIT: 41cbae61670bd84fbb159c6c9480fdc68f3bf604
+  APPROVED_PRIVATE_FILE: .qa/native-observation-20261226/WindowsUpdateIdentityObservation.cs
+  APPROVED_PRIVATE_FILE_SHA256: 590501f077226b0202dac77916fdb5ffdcf6c0b86784f3614fd7c4f47395db79
+  EXPECTED_WORKFLOW_SHA: ${{ inputs.expected_reviewed_workflow_sha }}
+  CONFIRM: ${{ inputs.confirmation }}
+  CTX_SHA: ${{ github.sha }}
+  CTX_WORKFLOW_SHA: ${{ github.workflow_sha }}
+  CTX_REPO: ${{ github.repository }}
+  CTX_REPO_ID: ${{ github.repository_id }}
+  CTX_OWNER_ID: ${{ github.repository_owner_id }}
+  CTX_ACTOR: ${{ github.actor }}
+  CTX_ACTOR_ID: ${{ github.actor_id }}
+  CTX_TRIGGER_ACTOR: ${{ github.triggering_actor }}
+  CTX_REF: ${{ github.ref }}
+  CTX_PROTECTED: ${{ github.ref_protected }}
+  CTX_ATTEMPT: ${{ github.run_attempt }}
+  CTX_EVENT: ${{ github.event_name }}
+  CTX_WORKFLOW_REF: ${{ github.workflow_ref }}
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+  DOTNET_NOLOGO: '1'
+jobs:
+  preflight:
+    name: Credential-free native toolchain preflight
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - name: Require exact reviewed scope and local SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:APPROVED_PRIVATE_SOURCE_COMMIT -cnotmatch '^[0-9a-f]{40}$' -or
+              $env:EXPECTED_WORKFLOW_SHA -cnotmatch '^[0-9a-f]{40}$' -or
+              $env:CTX_SHA -cne $env:EXPECTED_WORKFLOW_SHA -or $env:CTX_WORKFLOW_SHA -cne $env:EXPECTED_WORKFLOW_SHA -or
+              $env:CTX_REPO -cne 'loudply0-eng/khadimi-almoti-releases' -or $env:CTX_REPO_ID -cne '1468493536' -or
+              $env:CTX_OWNER_ID -cne '277810005' -or $env:CTX_ACTOR_ID -cne '277810005' -or
+              $env:CTX_ACTOR -cne 'loudply0-eng' -or $env:CTX_TRIGGER_ACTOR -cne 'loudply0-eng' -or
+              $env:CTX_REF -cne 'refs/heads/main' -or $env:CTX_PROTECTED -cne 'true' -or
+              $env:CTX_ATTEMPT -cne '1' -or $env:CTX_EVENT -cne 'workflow_dispatch' -or
+              $env:CTX_WORKFLOW_REF -cne 'loudply0-eng/khadimi-almoti-releases/.github/workflows/khadimi-native-observation-qa.yml@refs/heads/main' -or
+              $env:CONFIRM -cne 'NATIVE_REFERENCE_ONLY_NO_RELEASE' -or $env:RUNNER_DEBUG -eq '1') { throw 'QA_SCOPE_HOLD' }
+          $sdks = @(& dotnet --list-sdks | Where-Object { $_ -match '^10\.0\.\d+ \[' })
+          if ($LASTEXITCODE -ne 0 -or $sdks.Count -lt 1) { throw 'QA_SDK10_HOLD' }
+          $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+          $drive=[System.IO.DriveInfo]::new([IO.Path]::GetPathRoot($local))
+          if ($drive.DriveType -ne 'Fixed' -or $drive.DriveFormat -cne 'NTFS') { throw 'QA_NTFS_HOLD' }
+          Write-Host 'CREDENTIAL_FREE_NATIVE_PREFLIGHT_PASS'
+  native:
+    name: Exact private reference compile and disposable native tests
+    needs: preflight
+    if: ${{ needs.preflight.result == 'success' && github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == 1 }}
+    # This dedicated environment must exist with explicit owner reviewer, main-only and no bypass BEFORE dispatch.
+    # Do not use khadimi-original-signing or allow implicit environment creation.
+    environment: khadimi-native-observation-qa
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Materialize only the fixed private review source (existing read-only deploy key)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: loudply0-eng/khadimi-almoti
+          ref: ${{ env.APPROVED_PRIVATE_SOURCE_COMMIT }}
+          path: private-native-pin
+          ssh-key: ${{ secrets.KHADIMI_SOURCE_READ_KEY }}
+          persist-credentials: false
+          fetch-depth: 1
+          lfs: false
+          submodules: false
+          sparse-checkout: .qa/native-observation-20261226/WindowsUpdateIdentityObservation.cs
+          sparse-checkout-cone-mode: false
+      - name: Verify fixed source and compile/run standalone native fixtures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $workspace=[IO.Path]::GetFullPath($env:GITHUB_WORKSPACE)
+          $checkout=[IO.Path]::GetFullPath((Join-Path $workspace 'private-native-pin'))
+          $qaParent=[IO.Path]::GetFullPath($env:RUNNER_TEMP)
+          $qa=[IO.Path]::GetFullPath((Join-Path $qaParent ('KhadimiNativeQA-'+[guid]::NewGuid().ToString('N'))))
+          if ($checkout -cne [IO.Path]::Combine($workspace,'private-native-pin') -or
+              [IO.Path]::GetDirectoryName($qa) -cne $qaParent -or (Test-Path -LiteralPath $qa)) { throw 'QA_PATH_HOLD' }
+          function Run-Exact([string]$Exe,[string[]]$Arguments,[string]$Directory,[int]$TimeoutMs) {
+            $si=[Diagnostics.ProcessStartInfo]::new($Exe)
+            $si.WorkingDirectory=$Directory;$si.UseShellExecute=$false;$si.CreateNoWindow=$true
+            $si.RedirectStandardOutput=$true;$si.RedirectStandardError=$true
+            foreach($a in $Arguments){$si.ArgumentList.Add($a)}
+            $p=[Diagnostics.Process]::Start($si)
+            if($null -eq $p){throw 'QA_CHILD_START_HOLD'}
+            try{
+              $out=$p.StandardOutput.ReadToEndAsync();$err=$p.StandardError.ReadToEndAsync()
+              if(!$p.WaitForExit($TimeoutMs)){$p.Kill($true);$p.WaitForExit();throw 'QA_CHILD_TIMEOUT_HOLD'}
+              return @{Exit=$p.ExitCode;Out=$out.GetAwaiter().GetResult();Err=$err.GetAwaiter().GetResult()}
+            } finally {$p.Dispose()}
+          }
+          function Require-CompileResult($Result,[string]$Stage) {
+            if($Result.Exit -ne 0){
+              $codes=@([regex]::Matches(($Result.Out+$Result.Err),'\b(?:CS|MSB|NETSDK|NU)\d{4}\b') | ForEach-Object {$_.Value} | Sort-Object -Unique | Select-Object -First 20)
+              Write-Host ('QA_'+$Stage+'_STOP_CODES='+($codes -join ','))
+              throw 'QA_COMPILE_HOLD'
+            }
+            Write-Host ('QA_'+$Stage+'_PASS')
+          }
+          try {
+            $git=Run-Exact 'git.exe' @('rev-parse','HEAD') $checkout 10000
+            if($git.Exit -ne 0 -or $git.Out.Trim() -cne $env:APPROVED_PRIVATE_SOURCE_COMMIT){throw 'QA_SOURCE_COMMIT_HOLD'}
+            $source=[IO.Path]::GetFullPath((Join-Path $checkout $env:APPROVED_PRIVATE_FILE))
+            if(!$source.StartsWith($checkout.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase) -or
+                !(Test-Path -LiteralPath $source -PathType Leaf) -or
+                (Get-Item -LiteralPath $source).Length -ne 15075 -or
+                (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:APPROVED_PRIVATE_FILE_SHA256){throw 'QA_SOURCE_HASH_HOLD'}
+            $null=New-Item -Path $qa -ItemType Directory
+            Copy-Item -LiteralPath $source -Destination (Join-Path $qa 'WindowsUpdateIdentityObservation.cs')
+            if((Get-FileHash -LiteralPath (Join-Path $qa 'WindowsUpdateIdentityObservation.cs') -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:APPROVED_PRIVATE_FILE_SHA256){throw 'QA_COPY_HOLD'}
+            # These public test-harness bytes contain no private application source or signing material.
+            [IO.File]::WriteAllBytes((Join-Path $qa 'Program.cs'),[Convert]::FromBase64String('dXNpbmcgU3lzdGVtOwp1c2luZyBTeXN0ZW0uQ29sbGVjdGlvbnMuR2VuZXJpYzsKdXNpbmcgU3lzdGVtLkRpYWdub3N0aWNzOwp1c2luZyBTeXN0ZW0uSU87CnVzaW5nIFN5c3RlbS5MaW5xOwp1c2luZyBTeXN0ZW0uUmVmbGVjdGlvbjsKdXNpbmcgU3lzdGVtLlJ1bnRpbWUuSW50ZXJvcFNlcnZpY2VzOwp1c2luZyBTeXN0ZW0uU2VjdXJpdHkuQ3J5cHRvZ3JhcGh5Owp1c2luZyBTeXN0ZW0uVGV4dDsKdXNpbmcgU3lzdGVtLlRocmVhZGluZy5UYXNrczsKdXNpbmcgS2hhZGltaU5leHQuU2VydmljZXM7CnVzaW5nIE1pY3Jvc29mdC5XaW4zMi5TYWZlSGFuZGxlczsKCmludGVybmFsIHN0YXRpYyBjbGFzcyBQcm9ncmFtCnsKICAgIHByaXZhdGUgY29uc3QgdWludCBTaGFyZUFsbD03LCBSZWFkQXR0cmlidXRlcz0weDgwLCBPcGVuRXhpc3Rpbmc9MywgQmFja3VwU2VtYW50aWNzPTB4MDIwMDAwMDAsIE9wZW5SZXBhcnNlPTB4MDAyMDAwMDA7CiAgICBwcml2YXRlIHN0YXRpYyBzdHJpbmcgU3RhZ2U9IlNUQVJUIjsKICAgIHByaXZhdGUgc3RhdGljIGludCBQYXNzZWQ7CiAgICBwcml2YXRlIHN0YXRpYyByZWFkb25seSBieXRlW10gRml4dHVyZUJ5dGVzPUVuY29kaW5nLkFTQ0lJLkdldEJ5dGVzKCJkaXNwb3NhYmxlLW5hdGl2ZS1vYnNlcnZhdGlvbi1maXh0dXJlLXYxIik7CiAgICBwcml2YXRlIHN0YXRpYyB2b2lkIENoZWNrKGJvb2wgdmFsdWUpIHsgaWYoIXZhbHVlKSB0aHJvdyBuZXcgSW52YWxpZE9wZXJhdGlvbkV4Y2VwdGlvbigiRklYVFVSRV9SRUZVU0VEIik7IH0KICAgIHByaXZhdGUgc3RhdGljIHZvaWQgUGFzcyhzdHJpbmcgbmFtZSkgeyBQYXNzZWQrKzsgQ29uc29sZS5Xcml0ZUxpbmUoIlBBU1NfIituYW1lKTsgfQogICAgcHJpdmF0ZSBzdGF0aWMgdm9pZCBSZWZ1c2VzKEFjdGlvbiBhY3Rpb24pIHsgdHJ5IHsgYWN0aW9uKCk7IH0gY2F0Y2goSU9FeGNlcHRpb24pIHsgcmV0dXJuOyB9IHRocm93IG5ldyBJbnZhbGlkT3BlcmF0aW9uRXhjZXB0aW9uKCJFWFBFQ1RFRF9IT0xEIik7IH0KICAgIHByaXZhdGUgc3RhdGljIHN0cmluZyBTaGEoYnl0ZVtdIGIpPT5Db252ZXJ0LlRvSGV4U3RyaW5nKFNIQTI1Ni5IYXNoRGF0YShiKSkuVG9Mb3dlckludmFyaWFudCgpOwogICAgcHJpdmF0ZSBzdGF0aWMgU2FmZUZpbGVIYW5kbGUgSGFuZGxlKHN0cmluZyBwYXRoKSB7CiAgICAgICAgdmFyIGg9Q3JlYXRlRmlsZVcocGF0aCxSZWFkQXR0cmlidXRlcyxTaGFyZUFsbCxJbnRQdHIuWmVybyxPcGVuRXhpc3RpbmcsQmFja3VwU2VtYW50aWNzfE9wZW5SZXBhcnNlLEludFB0ci5aZXJvKTsKICAgICAgICBpZihoLklzSW52YWxpZCl7aC5EaXNwb3NlKCk7dGhyb3cgbmV3IElPRXhjZXB0aW9uKCJGSVhUVVJFX0hBTkRMRSIpO30gcmV0dXJuIGg7CiAgICB9CiAgICBwcml2YXRlIHN0YXRpYyBXaW5kb3dzVXBkYXRlRmlsZUlkZW50aXR5IFBpbihzdHJpbmcgcGF0aCkgewogICAgICAgIHVzaW5nIHZhciBoPUhhbmRsZShwYXRoKTsKICAgICAgICBDaGVjayhHZXRGaWxlSW5mb3JtYXRpb25CeUhhbmRsZUV4KGgsMTgsb3V0IElkSW5mbyBpZCwyNCkmJmlkLkJ5dGVzLkxlbmd0aD09MTYpOwogICAgICAgIHJldHVybiBuZXcgV2luZG93c1VwZGF0ZUZpbGVJZGVudGl0eShpZC5Wb2x1bWUsQ29udmVydC5Ub0hleFN0cmluZyhpZC5CeXRlcykuVG9Mb3dlckludmFyaWFudCgpKTsKICAgIH0KICAgIHByaXZhdGUgc3RhdGljIHN0cmluZyBOb3JtYWwoc3RyaW5nIHBhdGgpIHsKICAgICAgICB1c2luZyB2YXIgaD1IYW5kbGUocGF0aCk7dmFyIGI9bmV3IFN0cmluZ0J1aWxkZXIoMTAyNCk7CiAgICAgICAgdWludCBuPUdldEZpbmFsUGF0aE5hbWVCeUhhbmRsZVcoaCxiLCh1aW50KWIuQ2FwYWNpdHksMCk7CiAgICAgICAgQ2hlY2sobj40JiZuPGIuQ2FwYWNpdHkmJmIuVG9TdHJpbmcoKS5TdGFydHNXaXRoKEAiXFw/XCIsU3RyaW5nQ29tcGFyaXNvbi5PcmRpbmFsKSk7CiAgICAgICAgdmFyIHM9Yi5Ub1N0cmluZygpWzQuLl07Q2hlY2socy5MZW5ndGg+MyYmc1sxXT09JzonJiZzWzJdPT0nXFwnKTtyZXR1cm4gczsKICAgIH0KICAgIHByaXZhdGUgc3RhdGljIExpc3Q8V2luZG93c1VwZGF0ZURpcmVjdG9yeVBpbj4gQ2hhaW4oc3RyaW5nIHJvb3QpIHsKICAgICAgICB2YXIgbGlzdD1uZXcgTGlzdDxXaW5kb3dzVXBkYXRlRGlyZWN0b3J5UGluPigpO3N0cmluZyBwPXJvb3RbLi4zXTsKICAgICAgICBsaXN0LkFkZChuZXcgV2luZG93c1VwZGF0ZURpcmVjdG9yeVBpbihwLFBpbihwKSkpOwogICAgICAgIGZvcmVhY2goc3RyaW5nIHBhcnQgaW4gcm9vdFszLi5dLlNwbGl0KCdcXCcpKSB7IHA9UGF0aC5Db21iaW5lKHAscGFydCk7bGlzdC5BZGQobmV3IFdpbmRvd3NVcGRhdGVEaXJlY3RvcnlQaW4ocCxQaW4ocCkpKTsgfQogICAgICAgIHJldHVybiBsaXN0OwogICAgfQogICAgcHJpdmF0ZSBzdGF0aWMgV2luZG93c1VwZGF0ZUlkZW50aXR5T2JzZXJ2YXRpb24gQWNxdWlyZShzdHJpbmcgcm9vdCxJUmVhZE9ubHlMaXN0PFdpbmRvd3NVcGRhdGVEaXJlY3RvcnlQaW4+IGNoYWluLFdpbmRvd3NVcGRhdGVGaWxlUGluIGxwKQogICAgICAgID0+V2luZG93c1VwZGF0ZUlkZW50aXR5T2JzZXJ2YXRpb24uQWNxdWlyZShyb290LGNoYWluLGxwKTsKICAgIHByaXZhdGUgc3RhdGljIFdpbmRvd3NVcGRhdGVGaWxlUGluIExlYWYoc3RyaW5nIHJvb3Qsc3RyaW5nIG5hbWUpPT5uZXcobmFtZSxQaW4oUGF0aC5Db21iaW5lKHJvb3QsbmFtZSkpKTsKICAgIHByaXZhdGUgc3RhdGljIGludCBDaGlsZChzdHJpbmcgcm9vdCkgewogICAgICAgIC8vIE9ubHkgYSBkaXNwb3NhYmxlIGZpeHR1cmUgY3JlYXRlZCBieSB0aGlzIGhhcm5lc3MgaXMgYWNjZXB0ZWQuCiAgICAgICAgQ2hlY2soSXNGaXh0dXJlUGF0aChyb290KSYmRmlsZS5FeGlzdHMoUGF0aC5Db21iaW5lKHJvb3QsImZpeHR1cmUtbWFya2VyIikpKTsKICAgICAgICB0cnkgeyB1c2luZyB2YXIgbz1BY3F1aXJlKHJvb3QsQ2hhaW4ocm9vdCksTGVhZihyb290LCJ1cGRhdGUtdHJhbnNhY3Rpb24ubG9jayIpKTtyZXR1cm4gMDsgfQogICAgICAgIGNhdGNoKElPRXhjZXB0aW9uKXtyZXR1cm4gNDI7fQogICAgfQogICAgcHJpdmF0ZSBzdGF0aWMgaW50IFJ1bkNoaWxkKHN0cmluZyByb290KSB7CiAgICAgICAgdmFyIGV4ZT1FbnZpcm9ubWVudC5Qcm9jZXNzUGF0aD8/dGhyb3cgbmV3IEludmFsaWRPcGVyYXRpb25FeGNlcHRpb24oIk1JU1NJTkdfQVBQSE9TVCIpOwogICAgICAgIENoZWNrKFBhdGguR2V0RmlsZU5hbWUoZXhlKS5FcXVhbHMoIk5hdGl2ZU9ic2VydmF0aW9uRml4dHVyZXMuZXhlIixTdHJpbmdDb21wYXJpc29uLk9yZGluYWxJZ25vcmVDYXNlKSk7CiAgICAgICAgdmFyIGluZm89bmV3IFByb2Nlc3NTdGFydEluZm8oZXhlKXtVc2VTaGVsbEV4ZWN1dGU9ZmFsc2UsQ3JlYXRlTm9XaW5kb3c9dHJ1ZSxSZWRpcmVjdFN0YW5kYXJkT3V0cHV0PXRydWUsUmVkaXJlY3RTdGFuZGFyZEVycm9yPXRydWV9OwogICAgICAgIGluZm8uQXJndW1lbnRMaXN0LkFkZCgiLS1jaGlsZCIpO2luZm8uQXJndW1lbnRMaXN0LkFkZChyb290KTsKICAgICAgICB1c2luZyB2YXIgcD1Qcm9jZXNzLlN0YXJ0KGluZm8pPz90aHJvdyBuZXcgSW52YWxpZE9wZXJhdGlvbkV4Y2VwdGlvbigiQ0hJTERfU1RBUlQiKTsKICAgICAgICB2YXIgc3Rkb3V0PXAuU3RhbmRhcmRPdXRwdXQuUmVhZFRvRW5kQXN5bmMoKTt2YXIgc3RkZXJyPXAuU3RhbmRhcmRFcnJvci5SZWFkVG9FbmRBc3luYygpOwogICAgICAgIGlmKCFwLldhaXRGb3JFeGl0KDEwMDAwKSl7cC5LaWxsKHRydWUpO3AuV2FpdEZvckV4aXQoKTt0aHJvdyBuZXcgSW52YWxpZE9wZXJhdGlvbkV4Y2VwdGlvbigiQ0hJTERfVElNRU9VVCIpO30KICAgICAgICBUYXNrLldhaXRBbGwoc3Rkb3V0LHN0ZGVycik7Q2hlY2soc3Rkb3V0LlJlc3VsdC5MZW5ndGg9PTAmJnN0ZGVyci5SZXN1bHQuTGVuZ3RoPT0wKTtyZXR1cm4gcC5FeGl0Q29kZTsKICAgIH0KICAgIHByaXZhdGUgc3RhdGljIGJvb2wgSXNGaXh0dXJlUGF0aChzdHJpbmcgcm9vdCkgewogICAgICAgIHZhciBsb2NhbD1FbnZpcm9ubWVudC5HZXRGb2xkZXJQYXRoKEVudmlyb25tZW50LlNwZWNpYWxGb2xkZXIuTG9jYWxBcHBsaWNhdGlvbkRhdGEpOwogICAgICAgIHZhciBsZWFmPVBhdGguR2V0RmlsZU5hbWUocm9vdCk7CiAgICAgICAgcmV0dXJuIFBhdGguSXNQYXRoRnVsbHlRdWFsaWZpZWQocm9vdCkmJmxlYWYuU3RhcnRzV2l0aCgiS2hhZGltaU5hdGl2ZUZpeHR1cmUtIixTdHJpbmdDb21wYXJpc29uLk9yZGluYWwpJiYKICAgICAgICAgICAgR3VpZC5UcnlQYXJzZUV4YWN0KGxlYWZbIktoYWRpbWlOYXRpdmVGaXh0dXJlLSIuTGVuZ3RoLi5dLCJOIixvdXQgXykmJgogICAgICAgICAgICBzdHJpbmcuRXF1YWxzKFBhdGguR2V0RGlyZWN0b3J5TmFtZShyb290KSxsb2NhbCxTdHJpbmdDb21wYXJpc29uLk9yZGluYWxJZ25vcmVDYXNlKTsKICAgIH0KICAgIHByaXZhdGUgc3RhdGljIHZvaWQgQWJpKCkgewogICAgICAgIHZhciB0PXR5cGVvZihXaW5kb3dzVXBkYXRlSWRlbnRpdHlPYnNlcnZhdGlvbik7CiAgICAgICAgZm9yZWFjaCh2YXIgcSBpbiBuZXdbXXsoIk5hdGl2ZUZpbGVJZEluZm8iLDI0KSwoIk5hdGl2ZUJhc2ljSW5mbyIsNTIpLCgiTmF0aXZlT3ZlcmxhcHBlZERhdGEiLEludFB0ci5TaXplPT04PzMyOjIwKX0pCiAgICAgICAge3ZhciBuZXN0ZWQ9dC5HZXROZXN0ZWRUeXBlKHEuSXRlbTEsQmluZGluZ0ZsYWdzLk5vblB1YmxpYyk7Q2hlY2sobmVzdGVkIT1udWxsJiZNYXJzaGFsLlNpemVPZihuZXN0ZWQpPT1xLkl0ZW0yKTt9CiAgICAgICAgUGFzcygiQUJJX0xBWU9VVFMiKTsKICAgIH0KICAgIHByaXZhdGUgc3RhdGljIGludCBNYWluKHN0cmluZ1tdIGFyZ3MpIHsKICAgICAgICBpZihhcmdzLkxlbmd0aD09MiYmYXJnc1swXT09Ii0tY2hpbGQiKXt0cnl7cmV0dXJuIENoaWxkKGFyZ3NbMV0pO31jYXRjaHtyZXR1cm4gMzt9fQogICAgICAgIHN0cmluZz8gcm9vdD1udWxsOwogICAgICAgIHRyeSB7CiAgICAgICAgICAgIENoZWNrKGFyZ3MuTGVuZ3RoPT0wJiZPcGVyYXRpbmdTeXN0ZW0uSXNXaW5kb3dzKCkmJkVudmlyb25tZW50LklzNjRCaXRQcm9jZXNzKTsKICAgICAgICAgICAgU3RhZ2U9Ik5URlNfRklYVFVSRV9ST09UIjtzdHJpbmcgbG9jYWw9RW52aXJvbm1lbnQuR2V0Rm9sZGVyUGF0aChFbnZpcm9ubWVudC5TcGVjaWFsRm9sZGVyLkxvY2FsQXBwbGljYXRpb25EYXRhKTsKICAgICAgICAgICAgQ2hlY2soIXN0cmluZy5Jc051bGxPckVtcHR5KGxvY2FsKSYmUGF0aC5Jc1BhdGhGdWxseVF1YWxpZmllZChsb2NhbCkpOwogICAgICAgICAgICB2YXIgZHJpdmU9bmV3IERyaXZlSW5mbyhQYXRoLkdldFBhdGhSb290KGxvY2FsKSEpOwogICAgICAgICAgICBDaGVjayhkcml2ZS5Ecml2ZVR5cGU9PURyaXZlVHlwZS5GaXhlZCYmZHJpdmUuRHJpdmVGb3JtYXQ9PSJOVEZTIik7CiAgICAgICAgICAgIHN0cmluZyByZXF1ZXN0ZWQ9UGF0aC5Db21iaW5lKGxvY2FsLCJLaGFkaW1pTmF0aXZlRml4dHVyZS0iK0d1aWQuTmV3R3VpZCgpLlRvU3RyaW5nKCJOIikpOwogICAgICAgICAgICBDaGVjayhJc0ZpeHR1cmVQYXRoKHJlcXVlc3RlZCkmJiFEaXJlY3RvcnkuRXhpc3RzKHJlcXVlc3RlZCkpO0RpcmVjdG9yeS5DcmVhdGVEaXJlY3RvcnkocmVxdWVzdGVkKTsKICAgICAgICAgICAgcm9vdD1Ob3JtYWwocmVxdWVzdGVkKTtDaGVjayhJc0ZpeHR1cmVQYXRoKHJvb3QpJiZyb290Lkxlbmd0aDw9MjAwKTsKICAgICAgICAgICAgRmlsZS5Xcml0ZUFsbFRleHQoUGF0aC5Db21iaW5lKHJvb3QsImZpeHR1cmUtbWFya2VyIiksImRpc3Bvc2FibGUtbmF0aXZlLWZpeHR1cmUiKTsKICAgICAgICAgICAgRmlsZS5Xcml0ZUFsbEJ5dGVzKFBhdGguQ29tYmluZShyb290LCJ1cGRhdGUtdHJhbnNhY3Rpb24ubG9jayIpLG5ldyBieXRlW117MH0pOwogICAgICAgICAgICBzdHJpbmcgcGF0aD1QYXRoLkNvbWJpbmUocm9vdCwiZml4dHVyZS5iaW4iKTtGaWxlLldyaXRlQWxsQnl0ZXMocGF0aCxGaXh0dXJlQnl0ZXMpOwogICAgICAgICAgICB2YXIgY2hhaW49Q2hhaW4ocm9vdCk7dmFyIGxwPUxlYWYocm9vdCwidXBkYXRlLXRyYW5zYWN0aW9uLmxvY2siKTt2YXIgcGluPUxlYWYocm9vdCwiZml4dHVyZS5iaW4iKTsKICAgICAgICAgICAgU3RhZ2U9IkFCSSI7QWJpKCk7CiAgICAgICAgICAgIFN0YWdlPSJQSU5ORURfUkVBRCI7CiAgICAgICAgICAgIHVzaW5nKHZhciBvPUFjcXVpcmUocm9vdCxjaGFpbixscCkpIHsKICAgICAgICAgICAgICAgIHZhciBvYnM9by5IYXNoRXhpc3RpbmcocGluLDEwMjQpOwogICAgICAgICAgICAgICAgQ2hlY2sob2JzLklkZW50aXR5PT1waW4uSWRlbnRpdHkmJm9icy5MZW5ndGg9PUZpeHR1cmVCeXRlcy5MZW5ndGgmJm9icy5TaGEyNTY9PVNoYShGaXh0dXJlQnl0ZXMpKTsKICAgICAgICAgICAgICAgIENoZWNrKCFvYnMuQ2FuQXV0aG9yaXplUmVwbGFjZW1lbnQmJiFvYnMuQ2FuQXV0aG9yaXplUmVjb3ZlcnkmJiFvYnMuQ2FuQXV0aG9yaXplUHJvYmF0aW9uKTsKICAgICAgICAgICAgICAgIFBhc3MoIlBJTk5FRF9ERUZBVUxUX1NUUkVBTV9ESUFHTk9TVElDIik7CiAgICAgICAgICAgICAgICBTdGFnZT0iV1JPTkdfSUQiO3ZhciBiYWQ9cGluIHdpdGgge0lkZW50aXR5PXBpbi5JZGVudGl0eSB3aXRoIHtGaWxlSWQxMjg9bmV3IHN0cmluZygnYScsMzIpfX07CiAgICAgICAgICAgICAgICBSZWZ1c2VzKCgpPT5vLkhhc2hFeGlzdGluZyhiYWQsMTAyNCkpO1Bhc3MoIldST05HX0ZJTEVfSURfSE9MRCIpOwogICAgICAgICAgICAgICAgU3RhZ2U9Ik5BTUVfQk9VTkRTIjsKICAgICAgICAgICAgICAgIGZvcmVhY2godmFyIG5hbWUgaW4gbmV3W117Ii4uIiwiZml4dHVyZS5iaW46YWx0IiwiQ09OIiwiZml4dHVyZS5iaW4uIiwiZml4dHVyZS5iaW4gIiwiZml4dHVyZX4xLmJpbiIsImJhZFx1MjAyZW5hbWUifSkKICAgICAgICAgICAgICAgICAgICBSZWZ1c2VzKCgpPT5vLkhhc2hFeGlzdGluZyhwaW4gd2l0aCB7TmFtZT1uYW1lfSwxMDI0KSk7CiAgICAgICAgICAgICAgICBSZWZ1c2VzKCgpPT5vLkhhc2hFeGlzdGluZyhwaW4sMCkpO1JlZnVzZXMoKCk9Pm8uSGFzaEV4aXN0aW5nKHBpbiwxKSk7UGFzcygiUEFUSF9BTkRfTEVOR1RIX0hPTERTIik7CiAgICAgICAgICAgICAgICBTdGFnZT0iU0FNRV9QUk9DRVNTX0NPTlRFTlRJT04iO1JlZnVzZXMoKCk9Pnt1c2luZyB2YXIgb3RoZXI9QWNxdWlyZShyb290LGNoYWluLGxwKTt9KTtQYXNzKCJTQU1FX1BST0NFU1NfTE9DS19IT0xEIik7CiAgICAgICAgICAgICAgICBTdGFnZT0iQ0hJTERfQ09OVEVOVElPTiI7Q2hlY2soUnVuQ2hpbGQocm9vdCk9PTQyKTtQYXNzKCJTRUNPTkRfUFJPQ0VTU19MT0NLX0hPTEQiKTsKICAgICAgICAgICAgfQogICAgICAgICAgICBTdGFnZT0iQ0hJTERfUkVMRUFTRSI7Q2hlY2soUnVuQ2hpbGQocm9vdCk9PTApO1Bhc3MoIkxPQ0tfUkVMRUFTRV9TRUNPTkRfUFJPQ0VTUyIpOwogICAgICAgICAgICBTdGFnZT0iQ1JPU1NfVEhSRUFEX0RJU1BPU0UiO3ZhciBjcm9zcz1BY3F1aXJlKHJvb3QsY2hhaW4sbHApOwogICAgICAgICAgICBUYXNrLlJ1bihjcm9zcy5EaXNwb3NlKS5HZXRBd2FpdGVyKCkuR2V0UmVzdWx0KCk7UmVmdXNlcygoKT0+Y3Jvc3MuSGFzaEV4aXN0aW5nKHBpbiwxMDI0KSk7Y3Jvc3MuRGlzcG9zZSgpOwogICAgICAgICAgICB1c2luZyh2YXIgYWdhaW49QWNxdWlyZShyb290LGNoYWluLGxwKSl7Q2hlY2soYWdhaW4uSGFzaEV4aXN0aW5nKHBpbiwxMDI0KS5TaGEyNTY9PVNoYShGaXh0dXJlQnl0ZXMpKTt9CiAgICAgICAgICAgIFBhc3MoIkNST1NTX1RIUkVBRF9ESVNQT1NFX1JFQUNRVUlSRSIpOwogICAgICAgICAgICBTdGFnZT0iSEFSRExJTksiO3N0cmluZyBoYXJkPVBhdGguQ29tYmluZShyb290LCJmaXh0dXJlLWhhcmRsaW5rLmJpbiIpOwogICAgICAgICAgICBDaGVjayhDcmVhdGVIYXJkTGlua1coaGFyZCxwYXRoLEludFB0ci5aZXJvKSk7CiAgICAgICAgICAgIHVzaW5nKHZhciBvPUFjcXVpcmUocm9vdCxjaGFpbixscCkpUmVmdXNlcygoKT0+by5IYXNoRXhpc3RpbmcocGluLDEwMjQpKTsKICAgICAgICAgICAgRmlsZS5EZWxldGUoaGFyZCk7UGFzcygiSEFSRExJTktfSE9MRCIpOwogICAgICAgICAgICBTdGFnZT0iQURTX0xJTUlUQVRJT04iOwogICAgICAgICAgICB1c2luZyh2YXIgaD1DcmVhdGVGaWxlVyhwYXRoKyI6cWEtc3ludGhldGljLXN0cmVhbSIsMHg0MDAwMDAwMCxTaGFyZUFsbCxJbnRQdHIuWmVybywxLDB4ODAsSW50UHRyLlplcm8pKXsKICAgICAgICAgICAgICAgIENoZWNrKCFoLklzSW52YWxpZCk7dXNpbmcgdmFyIGY9bmV3IEZpbGVTdHJlYW0oaCxGaWxlQWNjZXNzLldyaXRlKTtmLldyaXRlQnl0ZSgweDcxKTtmLkZsdXNoKHRydWUpOwogICAgICAgICAgICB9CiAgICAgICAgICAgIHVzaW5nKHZhciBvPUFjcXVpcmUocm9vdCxjaGFpbixscCkpewogICAgICAgICAgICAgICAgdmFyIG9icz1vLkhhc2hFeGlzdGluZyhwaW4sMTAyNCk7Q2hlY2sob2JzLlNoYTI1Nj09U2hhKEZpeHR1cmVCeXRlcykmJiFvYnMuQ2FuQXV0aG9yaXplUmVwbGFjZW1lbnQmJiFvYnMuQ2FuQXV0aG9yaXplUmVjb3ZlcnkmJiFvYnMuQ2FuQXV0aG9yaXplUHJvYmF0aW9uKTsKICAgICAgICAgICAgfQogICAgICAgICAgICAvLyBFeHBlY3QgZXhwbGljaXQgbGltaXRhdGlvbiwgbm90IHJlamVjdGlvbjogcmVmZXJlbmNlIGhhc2hlcyBvbmx5IHRoZSBkZWZhdWx0IHN0cmVhbS4KICAgICAgICAgICAgUGFzcygiQURTX0xJTUlUQVRJT05fTk9OQVVUSE9SSVpJTkciKTsKICAgICAgICAgICAgU3RhZ2U9IlJFUExBQ0VEX05BTUUiO3N0cmluZyBvbGQ9UGF0aC5Db21iaW5lKHJvb3QsImZpeHR1cmUtb2xkLmJpbiIpO0ZpbGUuTW92ZShwYXRoLG9sZCk7CiAgICAgICAgICAgIEZpbGUuV3JpdGVBbGxCeXRlcyhwYXRoLEZpeHR1cmVCeXRlcyk7Q2hlY2soTGVhZihyb290LCJmaXh0dXJlLmJpbiIpLklkZW50aXR5IT1waW4uSWRlbnRpdHkpOwogICAgICAgICAgICB1c2luZyh2YXIgbz1BY3F1aXJlKHJvb3QsY2hhaW4sbHApKVJlZnVzZXMoKCk9Pm8uSGFzaEV4aXN0aW5nKHBpbiwxMDI0KSk7CiAgICAgICAgICAgIFBhc3MoIlNBTUVfTkFNRV9SRVBMQUNFTUVOVF9IT0xEIik7CiAgICAgICAgICAgIFN0YWdlPSJSRVBBUlNFIjtzdHJpbmcgc3ViPVBhdGguQ29tYmluZShyb290LCJmaXh0dXJlLXRhcmdldCIpO0RpcmVjdG9yeS5DcmVhdGVEaXJlY3Rvcnkoc3ViKTsKICAgICAgICAgICAgc3RyaW5nIHN1YkxvY2s9UGF0aC5Db21iaW5lKHN1YiwidXBkYXRlLXRyYW5zYWN0aW9uLmxvY2siKTtGaWxlLldyaXRlQWxsQnl0ZXMoc3ViTG9jayxuZXcgYnl0ZVtdezB9KTsKICAgICAgICAgICAgc3RyaW5nIHN1YkZpbGU9UGF0aC5Db21iaW5lKHN1YiwiZml4dHVyZS5iaW4iKTtGaWxlLldyaXRlQWxsQnl0ZXMoc3ViRmlsZSxGaXh0dXJlQnl0ZXMpOwogICAgICAgICAgICB2YXIgc3ViTG9ja1Bpbj1MZWFmKHN1YiwidXBkYXRlLXRyYW5zYWN0aW9uLmxvY2siKTt2YXIgc3ViRmlsZVBpbj1MZWFmKHN1YiwiZml4dHVyZS5iaW4iKTsKICAgICAgICAgICAgU3RhZ2U9IlJFUEFSU0VfVkFMSURfVEFSR0VUX0NPTlRST0wiOwogICAgICAgICAgICB1c2luZyh2YXIgY29udHJvbD1BY3F1aXJlKHN1YixDaGFpbihzdWIpLHN1YkxvY2tQaW4pKXtDaGVjayhjb250cm9sLkhhc2hFeGlzdGluZyhzdWJGaWxlUGluLDEwMjQpLlNoYTI1Nj09U2hhKEZpeHR1cmVCeXRlcykpO30KICAgICAgICAgICAgc3RyaW5nIGxpbms9UGF0aC5Db21iaW5lKHJvb3QsImZpeHR1cmUtbGluayIpO1N0YWdlPSJSRVBBUlNFX0xJTktfQ1JFQVRJT05fVU5URVNURUQiOwogICAgICAgICAgICBEaXJlY3RvcnkuQ3JlYXRlU3ltYm9saWNMaW5rKGxpbmssc3ViKTsKICAgICAgICAgICAgLy8gVGhlIGxpbmsgcG9pbnRzIGF0IGFuIG90aGVyd2lzZSB2YWxpZCB0YXJnZXQgbG9jaywgYW5kIHRoZSBjb250cm9sIGFib3ZlIHByb3ZlZCBpdC4KICAgICAgICAgICAgU3RhZ2U9IlJFUEFSU0VfUkVKRUNUSU9OIjt2YXIgbGlua0NoYWluPUNoYWluKGxpbmspOwogICAgICAgICAgICBSZWZ1c2VzKCgpPT57dXNpbmcgdmFyIHg9QWNxdWlyZShsaW5rLGxpbmtDaGFpbixzdWJMb2NrUGluKTt9KTsKICAgICAgICAgICAgQ2hlY2soTGVhZihzdWIsInVwZGF0ZS10cmFuc2FjdGlvbi5sb2NrIik9PXN1YkxvY2tQaW4mJkZpbGUuUmVhZEFsbEJ5dGVzKHN1YkxvY2spLlNlcXVlbmNlRXF1YWwobmV3IGJ5dGVbXXswfSkpOwogICAgICAgICAgICB1c2luZyh2YXIgY29udHJvbD1BY3F1aXJlKHN1YixDaGFpbihzdWIpLHN1YkxvY2tQaW4pKXtDaGVjayhjb250cm9sLkhhc2hFeGlzdGluZyhzdWJGaWxlUGluLDEwMjQpLlNoYTI1Nj09U2hhKEZpeHR1cmVCeXRlcykpO30KICAgICAgICAgICAgUGFzcygiUkVQQVJTRV9WQUxJRF9UQVJHRVRfSE9MRCIpOwogICAgICAgICAgICBDb25zb2xlLldyaXRlTGluZSgiTkFUSVZFX1JFRkVSRU5DRV9GSVhUVVJFU19QQVNTPSIrUGFzc2VkKTsKICAgICAgICAgICAgQ29uc29sZS5Xcml0ZUxpbmUoIkNST1NTX1NFU1NJT05fQUNMX1BPV0VSTE9TU19QUk9CQVRJT05fTk9UX1RFU1RFRCIpOwogICAgICAgICAgICByZXR1cm4gMDsKICAgICAgICB9IGNhdGNoIHtDb25zb2xlLldyaXRlTGluZSgiTkFUSVZFX1JFRkVSRU5DRV9TVE9QUEVEX1NUQUdFPSIrU3RhZ2UpO3JldHVybiAxO30KICAgICAgICBmaW5hbGx5IHsKICAgICAgICAgICAgaWYocm9vdCE9bnVsbCYmSXNGaXh0dXJlUGF0aChyb290KSkgewogICAgICAgICAgICAgICAgLy8gQWxsIGVudHJpZXMgYXJlIGZpeGVkIHN5bnRoZXRpYyBuYW1lcy4gTmV2ZXIgcmVjdXJzaXZlbHkgdHJhdmVyc2UgYSByZXBhcnNlIHBvaW50LgogICAgICAgICAgICAgICAgdHJ5IHtzdHJpbmcgbGluaz1QYXRoLkNvbWJpbmUocm9vdCwiZml4dHVyZS1saW5rIik7aWYoRGlyZWN0b3J5LkV4aXN0cyhsaW5rKSlEaXJlY3RvcnkuRGVsZXRlKGxpbmssZmFsc2UpO31jYXRjaHt9CiAgICAgICAgICAgICAgICBmb3JlYWNoKHZhciBuIGluIG5ld1tdeyJmaXh0dXJlLmJpbiIsImZpeHR1cmUtb2xkLmJpbiIsImZpeHR1cmUtaGFyZGxpbmsuYmluIiwidXBkYXRlLXRyYW5zYWN0aW9uLmxvY2siLCJmaXh0dXJlLW1hcmtlciJ9KSB0cnl7RmlsZS5EZWxldGUoUGF0aC5Db21iaW5lKHJvb3QsbikpO31jYXRjaHt9CiAgICAgICAgICAgICAgICB0cnl7c3RyaW5nIHN1Yj1QYXRoLkNvbWJpbmUocm9vdCwiZml4dHVyZS10YXJnZXQiKTtpZihEaXJlY3RvcnkuRXhpc3RzKHN1Yikpe0ZpbGUuRGVsZXRlKFBhdGguQ29tYmluZShzdWIsImZpeHR1cmUuYmluIikpO0ZpbGUuRGVsZXRlKFBhdGguQ29tYmluZShzdWIsInVwZGF0ZS10cmFuc2FjdGlvbi5sb2NrIikpO0RpcmVjdG9yeS5EZWxldGUoc3ViLGZhbHNlKTt9fWNhdGNoe30KICAgICAgICAgICAgICAgIHRyeXtEaXJlY3RvcnkuRGVsZXRlKHJvb3QsZmFsc2UpO31jYXRjaHt9CiAgICAgICAgICAgIH0KICAgICAgICB9CiAgICB9CiAgICBbU3RydWN0TGF5b3V0KExheW91dEtpbmQuU2VxdWVudGlhbCldIHByaXZhdGUgc3RydWN0IElkSW5mbyB7cHVibGljIHVsb25nIFZvbHVtZTtbTWFyc2hhbEFzKFVubWFuYWdlZFR5cGUuQnlWYWxBcnJheSxTaXplQ29uc3Q9MTYpXXB1YmxpYyBieXRlW10gQnl0ZXM7fQogICAgW0RsbEltcG9ydCgia2VybmVsMzIuZGxsIixDaGFyU2V0PUNoYXJTZXQuVW5pY29kZSxFeGFjdFNwZWxsaW5nPXRydWUsU2V0TGFzdEVycm9yPXRydWUpXSBwcml2YXRlIHN0YXRpYyBleHRlcm4gU2FmZUZpbGVIYW5kbGUgQ3JlYXRlRmlsZVcoc3RyaW5nIHBhdGgsdWludCBhY2Nlc3MsdWludCBzaGFyZSxJbnRQdHIgc2VjdXJpdHksdWludCBjcmVhdGlvbix1aW50IGZsYWdzLEludFB0ciB0ZW1wbGF0ZSk7CiAgICBbRGxsSW1wb3J0KCJrZXJuZWwzMi5kbGwiLEV4YWN0U3BlbGxpbmc9dHJ1ZSxTZXRMYXN0RXJyb3I9dHJ1ZSldW3JldHVybjpNYXJzaGFsQXMoVW5tYW5hZ2VkVHlwZS5Cb29sKV1wcml2YXRlIHN0YXRpYyBleHRlcm4gYm9vbCBHZXRGaWxlSW5mb3JtYXRpb25CeUhhbmRsZUV4KFNhZmVGaWxlSGFuZGxlIGgsaW50IGNscyxvdXQgSWRJbmZvIGluZm8sdWludCBzaXplKTsKICAgIFtEbGxJbXBvcnQoImtlcm5lbDMyLmRsbCIsQ2hhclNldD1DaGFyU2V0LlVuaWNvZGUsRXhhY3RTcGVsbGluZz10cnVlLFNldExhc3RFcnJvcj10cnVlKV1wcml2YXRlIHN0YXRpYyBleHRlcm4gdWludCBHZXRGaW5hbFBhdGhOYW1lQnlIYW5kbGVXKFNhZmVGaWxlSGFuZGxlIGgsU3RyaW5nQnVpbGRlciBuYW1lLHVpbnQgc2l6ZSx1aW50IGZsYWdzKTsKICAgIFtEbGxJbXBvcnQoImtlcm5lbDMyLmRsbCIsQ2hhclNldD1DaGFyU2V0LlVuaWNvZGUsRXhhY3RTcGVsbGluZz10cnVlLFNldExhc3RFcnJvcj10cnVlKV1bcmV0dXJuOk1hcnNoYWxBcyhVbm1hbmFnZWRUeXBlLkJvb2wpXXByaXZhdGUgc3RhdGljIGV4dGVybiBib29sIENyZWF0ZUhhcmRMaW5rVyhzdHJpbmcgbmV3TmFtZSxzdHJpbmcgZXhpc3RpbmdOYW1lLEludFB0ciByZXNlcnZlZCk7Cn0K'))
+            [IO.File]::WriteAllBytes((Join-Path $qa 'NativeObservationFixtures.csproj'),[Convert]::FromBase64String('PFByb2plY3QgU2RrPSJNaWNyb3NvZnQuTkVULlNkayI+CiAgPFByb3BlcnR5R3JvdXA+CiAgICA8T3V0cHV0VHlwZT5FeGU8L091dHB1dFR5cGU+CiAgICA8VGFyZ2V0RnJhbWV3b3JrPm5ldDEwLjA8L1RhcmdldEZyYW1ld29yaz4KICAgIDxJbXBsaWNpdFVzaW5ncz5kaXNhYmxlPC9JbXBsaWNpdFVzaW5ncz4KICAgIDxOdWxsYWJsZT5lbmFibGU8L051bGxhYmxlPgogICAgPFRyZWF0V2FybmluZ3NBc0Vycm9ycz50cnVlPC9UcmVhdFdhcm5pbmdzQXNFcnJvcnM+CiAgICA8Q29udGludW91c0ludGVncmF0aW9uQnVpbGQ+dHJ1ZTwvQ29udGludW91c0ludGVncmF0aW9uQnVpbGQ+CiAgICA8VXNlQXBwSG9zdD50cnVlPC9Vc2VBcHBIb3N0PgogICAgPEFzc2VtYmx5TmFtZT5OYXRpdmVPYnNlcnZhdGlvbkZpeHR1cmVzPC9Bc3NlbWJseU5hbWU+CiAgPC9Qcm9wZXJ0eUdyb3VwPgo8L1Byb2plY3Q+Cg=='))
+            if((Get-FileHash -LiteralPath (Join-Path $qa 'Program.cs') -Algorithm SHA256).Hash.ToLowerInvariant() -cne '3eb9e30d6606fb4a065df7fd585bf2f3b3a8eb45936de56241955cc8ca998b8e' -or
+                (Get-FileHash -LiteralPath (Join-Path $qa 'NativeObservationFixtures.csproj') -Algorithm SHA256).Hash.ToLowerInvariant() -cne '53a03e49ff960ba6bfdaa70600104ff5dbfbfff36a01dbb7eb88335493012a75'){throw 'QA_HARNESS_HOLD'}
+            $sdkResult=Run-Exact 'dotnet.exe' @('--list-sdks') $qa 10000
+            $sdk=@($sdkResult.Out -split '\r?\n' | ForEach-Object {if($_ -match '^(10\.0\.\d+) \['){$Matches[1]}} | Sort-Object {[version]$_} -Descending | Select-Object -First 1)
+            if($sdkResult.Exit -ne 0 -or $sdk.Count-ne 1){throw 'QA_SDK_HOLD'}
+            [IO.File]::WriteAllText((Join-Path $qa 'global.json'),('{"sdk":{"version":"'+$sdk[0]+'","rollForward":"disable"}}'))
+            [IO.File]::WriteAllText((Join-Path $qa 'NuGet.Config'),'<configuration><packageSources><clear/></packageSources></configuration>')
+            $env:NUGET_PACKAGES=Join-Path $qa 'nuget-local'
+            $restore=Run-Exact 'dotnet.exe' @('restore','NativeObservationFixtures.csproj','--configfile','NuGet.Config','--verbosity','quiet') $qa 180000
+            Require-CompileResult $restore 'RESTORE'
+            $build=Run-Exact 'dotnet.exe' @('build','NativeObservationFixtures.csproj','-c','Release','--no-restore','--verbosity','quiet','-warnaserror') $qa 180000
+            Require-CompileResult $build 'COMPILE'
+            $exe=Join-Path $qa 'bin\Release\net10.0\NativeObservationFixtures.exe'
+            if(!(Test-Path -LiteralPath $exe -PathType Leaf)){throw 'QA_FIXTURE_APPHOST_HOLD'}
+            $test=Run-Exact $exe @() $qa 120000
+            $allow='^(PASS_[A-Z0-9_]+|NATIVE_REFERENCE_FIXTURES_PASS=12|CROSS_SESSION_ACL_POWERLOSS_PROBATION_NOT_TESTED|NATIVE_REFERENCE_STOPPED_STAGE=[A-Z0-9_]+)$'
+            $lines=@($test.Out -split '\r?\n' | Where-Object {$_})
+            if($test.Err -or ($lines|Where-Object {$_ -cnotmatch $allow})){throw 'QA_UNEXPECTED_OUTPUT_HOLD'}
+            foreach($line in $lines){Write-Host $line}
+            if($test.Exit-ne 0 -or @($lines|Where-Object {$_ -clike 'PASS_*'}).Count-ne 12 -or
+                $lines -cnotcontains 'NATIVE_REFERENCE_FIXTURES_PASS=12' -or
+                $lines -cnotcontains 'CROSS_SESSION_ACL_POWERLOSS_PROBATION_NOT_TESTED'){throw 'QA_NATIVE_HOLD'}
+            Write-Host ('NATIVE_REFERENCE_ONLY_SOURCE_SHA256='+$env:APPROVED_PRIVATE_FILE_SHA256)
+            Write-Host ('NATIVE_REFERENCE_ONLY_SDK='+$sdk[0])
+            Write-Host 'NO_RELEASE_NO_SIGN_NO_ARTIFACT'
+          } finally {
+            # Fresh disposable runner paths only. Never remove any user or shared path.
+            if([IO.Path]::GetDirectoryName($qa) -ceq $qaParent -and [IO.Path]::GetFileName($qa) -cmatch '^KhadimiNativeQA-[0-9a-f]{32}$' -and (Test-Path -LiteralPath $qa)) {
+              Remove-Item -LiteralPath $qa -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
