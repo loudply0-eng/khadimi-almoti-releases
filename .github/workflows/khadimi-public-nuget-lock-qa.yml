@@ -89,7 +89,14 @@ jobs:
             $env:NUGET_PLUGINS_CACHE_PATH = Join-Path $root 'plugins-cache'
             $env:NUGET_SCRATCH = Join-Path $root 'scratch'
             # No inherited plugin/provider/profile or fallback discovery.
-            $python = (Get-Command python.exe -CommandType Application -ErrorAction Stop).Source
+            $python = 'C:\hostedtoolcache\windows\Python\3.12.10\x64\python.exe'
+            $pythonItem = Get-Item -LiteralPath $python -ErrorAction Stop
+            if ($pythonItem.PSIsContainer -or ($pythonItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or $pythonItem.FullName -cne $python) { throw 'PYTHON_PATH_HOLD' }
+            for ($dirItem = $pythonItem.Directory; $null -ne $dirItem; $dirItem = $dirItem.Parent) {
+              if (($dirItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'PYTHON_PATH_REPARSE_HOLD' }
+            }
+            $pythonVersion = & $python -I --version 2>&1
+            if ($LASTEXITCODE -ne 0 -or @($pythonVersion).Count -ne 1 -or [string]$pythonVersion -cne 'Python 3.12.10') { throw 'PYTHON_VERSION_HOLD' }
             $pathDirs = @((Split-Path -Parent $sdk), (Split-Path -Parent $python), (Join-Path $env:SystemRoot 'System32'), $env:SystemRoot) | Select-Object -Unique
             $pluginRoots = @()
             if ($env:USERPROFILE) { $pluginRoots += (Join-Path $env:USERPROFILE '.nuget\plugins') }
