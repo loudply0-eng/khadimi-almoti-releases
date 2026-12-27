@@ -1,0 +1,205 @@
+# REVIEW ONLY: hosted public restore-only A/B; no compile, release or signing.
+name: Owned process restore A/B (public diagnostic only)
+on:
+  workflow_dispatch:
+    inputs:
+      expected_reviewed_workflow_sha:
+        required: true
+        type: string
+      confirmation:
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: khadimi-owned-process-restore-ab-qa
+  cancel-in-progress: false
+jobs:
+  native:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    # Existing main-only reviewer environment, no referenced secrets.
+    environment: khadimi-native-observation-qa
+    env:
+      EXPECTED_SHA: ${{ inputs.expected_reviewed_workflow_sha }}
+      CONFIRM: ${{ inputs.confirmation }}
+      CTX_SHA: ${{ github.sha }}
+      CTX_WORKFLOW_SHA: ${{ github.workflow_sha }}
+      CTX_REPO: ${{ github.repository }}
+      CTX_REPO_ID: ${{ github.repository_id }}
+      CTX_OWNER_ID: ${{ github.repository_owner_id }}
+      CTX_ACTOR: ${{ github.actor }}
+      CTX_ACTOR_ID: ${{ github.actor_id }}
+      CTX_TRIGGER_ACTOR: ${{ github.triggering_actor }}
+      CTX_REF: ${{ github.ref }}
+      CTX_PROTECTED: ${{ github.ref_protected }}
+      CTX_ATTEMPT: ${{ github.run_attempt }}
+      CTX_EVENT: ${{ github.event_name }}
+      CTX_WORKFLOW_REF: ${{ github.workflow_ref }}
+    steps:
+      - name: Restore-only A/B diagnostic (no compiler or fixture)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:EXPECTED_SHA -cnotmatch '^[0-9a-f]{40}$' -or
+              $env:CTX_SHA -cne $env:EXPECTED_SHA -or $env:CTX_WORKFLOW_SHA -cne $env:EXPECTED_SHA -or
+              $env:CTX_REPO -cne 'loudply0-eng/khadimi-almoti-releases' -or $env:CTX_REPO_ID -cne '1468493536' -or
+              $env:CTX_OWNER_ID -cne '277810005' -or $env:CTX_ACTOR_ID -cne '277810005' -or
+              $env:CTX_ACTOR -cne 'loudply0-eng' -or $env:CTX_TRIGGER_ACTOR -cne 'loudply0-eng' -or
+              $env:CTX_REF -cne 'refs/heads/main' -or $env:CTX_PROTECTED -cne 'true' -or
+              $env:CTX_ATTEMPT -cne '1' -or $env:CTX_EVENT -cne 'workflow_dispatch' -or
+              $env:CTX_WORKFLOW_REF -cne 'loudply0-eng/khadimi-almoti-releases/.github/workflows/khadimi-owned-process-restore-ab-qa.yml@refs/heads/main' -or
+              $env:CONFIRM -cne 'PUBLIC_GENERIC_RESTORE_AB_ONLY' -or $env:RUNNER_DEBUG -eq '1') { throw 'QA_SCOPE_HOLD' }
+          # REVIEW ONLY. Hosted Windows disposable runner only, after exact reviewed approval.
+          # No application source/build/launch, credentials, repository, network source, or production data.
+          $ProgressPreference='SilentlyContinue'
+          $dotnetRoot='C:\Program Files\dotnet'
+          $sdk=Join-Path $dotnetRoot 'dotnet.exe'
+          $windows=[Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)
+          $projectBase64='PFByb2plY3QgU2RrPSJNaWNyb3NvZnQuTkVULlNkayI+CiAgPFByb3BlcnR5R3JvdXA+CiAgICA8T3V0cHV0VHlwZT5FeGU8L091dHB1dFR5cGU+CiAgICA8VGFyZ2V0RnJhbWV3b3JrPm5ldDEwLjA8L1RhcmdldEZyYW1ld29yaz4KICAgIDxBc3NlbWJseU5hbWU+T3duZWRQcm9jZXNzUWE8L0Fzc2VtYmx5TmFtZT4KICAgIDxVc2VBcHBIb3N0PnRydWU8L1VzZUFwcEhvc3Q+CiAgICA8U2VsZkNvbnRhaW5lZD5mYWxzZTwvU2VsZkNvbnRhaW5lZD4KICAgIDxOdWxsYWJsZT5lbmFibGU8L051bGxhYmxlPgogICAgPEltcGxpY2l0VXNpbmdzPmRpc2FibGU8L0ltcGxpY2l0VXNpbmdzPgogICAgPFRyZWF0V2FybmluZ3NBc0Vycm9ycz50cnVlPC9UcmVhdFdhcm5pbmdzQXNFcnJvcnM+CiAgICA8RW5hYmxlRGVmYXVsdENvbXBpbGVJdGVtcz5mYWxzZTwvRW5hYmxlRGVmYXVsdENvbXBpbGVJdGVtcz4KICA8L1Byb3BlcnR5R3JvdXA+CiAgPEl0ZW1Hcm91cD48Q29tcGlsZSBJbmNsdWRlPSJQcm9ncmFtLmNzIiAvPjwvSXRlbUdyb3VwPgo8L1Byb2plY3Q+Cg=='
+          function Require-Plain([string]$Path,[bool]$Directory) {
+              $item=Get-Item -LiteralPath $Path -Force
+              if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or [bool]$item.PSIsContainer -ne $Directory) {throw 'QA_PATH_HOLD'}
+          }
+          function Require-Chain([string]$Path) {
+              $p=[IO.Path]::GetFullPath($Path)
+              while ($p) {
+                  Require-Plain $p $true
+                  $next=[IO.Path]::GetDirectoryName($p)
+                  if ($next -eq $p) {throw 'QA_CHAIN_HOLD'}
+                  $p=$next
+              }
+          }
+          function Run-Exact([string]$Root,[string[]]$Arguments,[bool]$B,[int]$TimeoutMs) {
+              $si=[Diagnostics.ProcessStartInfo]::new($sdk)
+              $si.WorkingDirectory=$Root;$si.UseShellExecute=$false;$si.CreateNoWindow=$true
+              $si.RedirectStandardOutput=$true;$si.RedirectStandardError=$true
+              $si.Environment.Clear()
+              $si.Environment['SystemRoot']=$windows;$si.Environment['WINDIR']=$windows
+              $si.Environment['DOTNET_ROOT']=$dotnetRoot;$si.Environment['DOTNET_ROOT_X64']=$dotnetRoot
+              $si.Environment['DOTNET_CLI_HOME']=$Root
+              $si.Environment['DOTNET_CLI_TELEMETRY_OPTOUT']='1'
+              $si.Environment['DOTNET_SKIP_FIRST_TIME_EXPERIENCE']='1'
+              $si.Environment['DOTNET_NOLOGO']='1'
+              $si.Environment['DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE']='true'
+              $si.Environment['TEMP']=$Root;$si.Environment['TMP']=$Root
+              $si.Environment['USERPROFILE']=$Root;$si.Environment['APPDATA']=$Root;$si.Environment['LOCALAPPDATA']=$Root
+              $si.Environment['PATH']=$dotnetRoot+';'+(Join-Path $windows 'System32')
+              $si.Environment['NUGET_PACKAGES']=(Join-Path $Root 'packages')
+              $si.Environment['NUGET_HTTP_CACHE_PATH']=(Join-Path $Root 'http-cache')
+              $si.Environment['NUGET_PLUGINS_CACHE_PATH']=(Join-Path $Root 'plugin-cache')
+              if ($B) {
+                  # Explicit noncredential system fundamentals only; no inherited environment.
+                  $si.Environment['ProgramFiles']='C:\Program Files'
+                  $si.Environment['ProgramFiles(x86)']='C:\Program Files (x86)'
+                  $si.Environment['ProgramW6432']='C:\Program Files'
+                  $si.Environment['ComSpec']=(Join-Path $windows 'System32\cmd.exe')
+                  $si.Environment['PROCESSOR_ARCHITECTURE']='AMD64'
+                  $si.Environment['OS']='Windows_NT'
+                  $si.Environment['DOTNET_CLI_HOME']=(Join-Path $Root 'dotnet-home')
+                  $si.Environment['USERPROFILE']=(Join-Path $Root 'profile')
+                  $si.Environment['HOME']=$si.Environment['USERPROFILE']
+                  $si.Environment['APPDATA']=(Join-Path $Root 'profile\AppData\Roaming')
+                  $si.Environment['LOCALAPPDATA']=(Join-Path $Root 'profile\AppData\Local')
+                  $si.Environment['NUGET_SCRATCH']=(Join-Path $Root 'scratch')
+                  $si.Environment['NUGET_CREDENTIALPROVIDERS_PATH']=(Join-Path $Root 'empty')
+                  foreach ($d in @('dotnet-home','profile','profile\AppData\Roaming','profile\AppData\Local','scratch','empty')) {
+                      [void][IO.Directory]::CreateDirectory((Join-Path $Root $d))
+                  }
+              }
+              foreach ($a in $Arguments){$si.ArgumentList.Add($a)}
+              $p=[Diagnostics.Process]::new();$p.StartInfo=$si
+              try {
+                  if (-not $p.Start()){throw 'QA_PROCESS_START_HOLD'}
+                  $o=$p.StandardOutput.ReadToEndAsync();$e=$p.StandardError.ReadToEndAsync()
+                  if (-not $p.WaitForExit($TimeoutMs)) {
+                      try {$p.Kill($true)} finally {if (-not $p.WaitForExit(5000)){throw 'QA_KILL_HOLD'}}
+                      throw 'QA_PROCESS_TIMEOUT_HOLD'
+                  }
+                  if (-not [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($o,$e),5000)){throw 'QA_OUTPUT_HOLD'}
+                  [pscustomobject]@{Code=$p.ExitCode;Out=$o.Result;Err=$e.Result}
+              } finally {$p.Dispose()}
+          }
+          function Report-Result([string]$Label,$Result) {
+              Write-Host ($Label+'_EXIT='+[string][int]$Result.Code)
+              if ($Result.Code -eq 0) {Write-Host ($Label+'_RESTORE_PASS');return}
+              if (($Result.Out.Length+$Result.Err.Length) -gt 1048576) {
+                  Write-Host ($Label+'_CATEGORY=CAPTURE_LIMIT');return
+              }
+              $plain=[regex]::Replace(($Result.Out+"`n"+$Result.Err),'\x1b\[[0-?]*[ -/]*[@-~]','')
+              $codes=@([regex]::Matches($plain,'\b(?:NU|NETSDK|MSB|CS)[0-9]{4}\b') | ForEach-Object {$_.Value} | Sort-Object -Unique | Select-Object -First 8)
+              if ($codes.Count -gt 0){Write-Host ($Label+'_CODES='+($codes -join ','))}
+              else {Write-Host ($Label+'_CODES=UNCLASSIFIED')}
+              $known=[ordered]@{
+                UNHANDLED_EXCEPTION='Unhandled exception'
+                SDK_NOT_FOUND='No .NET SDKs were found|A compatible .NET SDK was not found'
+                RUNTIME_MISSING='You must install or update .NET|hostpolicy\.dll|hostfxr\.dll'
+                ARGUMENT_REJECTED='Unrecognized command or argument|Unknown switch|System\.ArgumentException'
+                ACCESS_DENIED='UnauthorizedAccessException|Access is denied|Access to the path[^\r\n]{0,512}is denied'
+                PATH_MISSING='DirectoryNotFoundException|Could not find a part of the path'
+                FILE_MISSING='FileNotFoundException'
+                IO_FAILURE='System\.IO\.IOException'
+                TYPE_INITIALIZER='TypeInitializationException|The type initializer for'
+                NULL_ARGUMENT='ArgumentNullException|Value cannot be null'
+                SOURCE_FAILURE='Unable to load the service index|No such host is known'
+              }
+              $hits=@($known.Keys | Where-Object {[regex]::IsMatch($plain,$known[$_],[Text.RegularExpressions.RegexOptions]::IgnoreCase)})
+              if ($hits.Count -gt 0){Write-Host ($Label+'_CATEGORY='+($hits -join ','))}
+              else {Write-Host ($Label+'_CATEGORY=UNCLASSIFIED')}
+          }
+          function Remove-OwnedTree([string]$Root,[string]$Parent) {
+              if ([IO.Path]::GetDirectoryName($Root) -cne $Parent -or [IO.Path]::GetFileName($Root) -cnotmatch '^OwnedProcessRestoreAB-[0-9a-f]{32}$') {throw 'QA_CLEANUP_SCOPE_HOLD'}
+              Require-Plain $Root $true
+              # Never descend through reparse points. Held cleanup is safer than traversal.
+              $q=[Collections.Generic.Queue[string]]::new();$q.Enqueue($Root)
+              while ($q.Count) {
+                  $dir=$q.Dequeue();Require-Plain $dir $true
+                  foreach ($item in @(Get-ChildItem -LiteralPath $dir -Force)) {
+                      if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'QA_CLEANUP_REPARSE_HOLD'}
+                      if ($item.PSIsContainer){$q.Enqueue($item.FullName)}
+                  }
+              }
+              Remove-Item -LiteralPath $Root -Recurse -Force
+              if (Test-Path -LiteralPath $Root){throw 'QA_CLEANUP_HOLD'}
+          }
+          function Restore-One([string]$Parent,[string]$Label,[bool]$B) {
+              $root=[IO.Path]::Combine($Parent,('OwnedProcessRestoreAB-'+[guid]::NewGuid().ToString('N')))
+              if ([IO.Path]::GetDirectoryName($root) -cne $Parent -or (Test-Path -LiteralPath $root)){throw 'QA_ROOT_HOLD'}
+              [void](New-Item -ItemType Directory -Path $root)
+              try {
+                  Require-Plain $root $true
+                  [byte[]]$raw=[Convert]::FromBase64String($projectBase64)
+                  if ($raw.Length -ne 541 -or [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($raw)).ToLowerInvariant() -cne '701026b813410ce05c375fc678dbb422f1ac07aa30307d3f2397806450407188'){throw 'QA_PROJECT_PIN_HOLD'}
+                  [IO.File]::WriteAllBytes((Join-Path $root 'OwnedProcessQa.csproj'),$raw)
+                  [IO.File]::WriteAllText((Join-Path $root 'global.json'),'{"sdk":{"version":"10.0.405","rollForward":"disable"}}')
+                  [IO.File]::WriteAllText((Join-Path $root 'NuGet.Config'),'<configuration><packageSources><clear/></packageSources><fallbackPackageFolders><clear/></fallbackPackageFolders></configuration>')
+                  # Empty placeholder only to match the declared Compile item; never compiled or launched.
+                  [IO.File]::WriteAllBytes((Join-Path $root 'Program.cs'),[byte[]]::new(0))
+                  $v=Run-Exact $root @('--version') $B 15000
+                  if ($v.Code -ne 0 -or $v.Out.Trim() -cne '10.0.405'){throw 'QA_SDK_HOLD'}
+                  $args=@('restore','OwnedProcessQa.csproj','--configfile','NuGet.Config','--verbosity','quiet','-p:NuGetAudit=false')
+                  $args+=@('--tl:off')
+                  $r=Run-Exact $root $args $B 120000
+                  Report-Result $Label $r
+                  return [bool]($r.Code -eq 0)
+              } finally {Remove-OwnedTree $root $Parent;Write-Host ($Label+'_CLEANUP_PASS')}
+          }
+          try {
+              if (-not [Environment]::Is64BitProcess -or $PSVersionTable.PSVersion.Major -lt 7 -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne [Runtime.InteropServices.Architecture]::X64) {throw 'QA_HOST_HOLD'}
+              Require-Chain $dotnetRoot;Require-Plain $sdk $false
+              Require-Chain (Join-Path $dotnetRoot 'sdk\10.0.405')
+              $parent=[IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')
+              Require-Chain $parent
+              $drive=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($parent))
+              if ($drive.DriveType -ne 'Fixed' -or $drive.DriveFormat -cne 'NTFS'){throw 'QA_NTFS_HOLD'}
+              # Hosted disposable runner. Package sources and fallback folders clear; no global egress claim.
+              $a=Restore-One $parent 'QA_A' $false
+              if ($a){Write-Host 'QA_HOSTED_A_PASS_B_NOT_RUN';exit 0}
+              $b=Restore-One $parent 'QA_B' $true
+              if ($b){Write-Host 'QA_HOSTED_A_FAIL_B_PASS_COMBINED_ENV_CHANGE';exit 0}
+              Write-Host 'QA_HOSTED_BOTH_RESTORE_FAIL';exit 86
+          } catch {
+              $fixed=@('QA_CHAIN_HOLD','QA_CLEANUP_HOLD','QA_CLEANUP_REPARSE_HOLD','QA_CLEANUP_SCOPE_HOLD','QA_HOST_HOLD','QA_KILL_HOLD','QA_NTFS_HOLD','QA_OUTPUT_HOLD','QA_PATH_HOLD','QA_PROCESS_START_HOLD','QA_PROCESS_TIMEOUT_HOLD','QA_PROJECT_PIN_HOLD','QA_ROOT_HOLD','QA_SDK_HOLD')
+              if ($fixed -ccontains $_.Exception.Message){Write-Host $_.Exception.Message}
+              else {Write-Host 'QA_HOSTED_RESTORE_HOLD'}
+              exit 86
+          }
