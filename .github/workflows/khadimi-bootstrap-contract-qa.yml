@@ -1,0 +1,215 @@
+# REVIEW ONLY. Exact private commit and independently verified QA environment must be bound before dispatch.
+name: Khadimi synthetic bootstrap contract qualification (no release)
+on:
+  workflow_dispatch:
+    inputs:
+      expected_reviewed_workflow_sha:
+        required: true
+        type: string
+      confirmation:
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: khadimi-native-observation-qa
+  cancel-in-progress: false
+env:
+  APPROVED_PRIVATE_SOURCE_COMMIT: 723873d7a48e100d01e781485a4a2e939cd31492
+  EXPECTED_WORKFLOW_SHA: ${{ inputs.expected_reviewed_workflow_sha }}
+  CONFIRM: ${{ inputs.confirmation }}
+  CTX_SHA: ${{ github.sha }}
+  CTX_WORKFLOW_SHA: ${{ github.workflow_sha }}
+  CTX_REPO: ${{ github.repository }}
+  CTX_REPO_ID: ${{ github.repository_id }}
+  CTX_OWNER_ID: ${{ github.repository_owner_id }}
+  CTX_ACTOR: ${{ github.actor }}
+  CTX_ACTOR_ID: ${{ github.actor_id }}
+  CTX_TRIGGER_ACTOR: ${{ github.triggering_actor }}
+  CTX_REF: ${{ github.ref }}
+  CTX_PROTECTED: ${{ github.ref_protected }}
+  CTX_ATTEMPT: ${{ github.run_attempt }}
+  CTX_EVENT: ${{ github.event_name }}
+  CTX_WORKFLOW_REF: ${{ github.workflow_ref }}
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+  DOTNET_NOLOGO: '1'
+jobs:
+  preflight:
+    name: Credential-free native toolchain preflight
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - name: Require exact reviewed scope and local SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:APPROVED_PRIVATE_SOURCE_COMMIT -cnotmatch '^[0-9a-f]{40}$' -or
+              $env:EXPECTED_WORKFLOW_SHA -cnotmatch '^[0-9a-f]{40}$' -or
+              $env:CTX_SHA -cne $env:EXPECTED_WORKFLOW_SHA -or $env:CTX_WORKFLOW_SHA -cne $env:EXPECTED_WORKFLOW_SHA -or
+              $env:CTX_REPO -cne 'loudply0-eng/khadimi-almoti-releases' -or $env:CTX_REPO_ID -cne '1468493536' -or
+              $env:CTX_OWNER_ID -cne '277810005' -or $env:CTX_ACTOR_ID -cne '277810005' -or
+              $env:CTX_ACTOR -cne 'loudply0-eng' -or $env:CTX_TRIGGER_ACTOR -cne 'loudply0-eng' -or
+              $env:CTX_REF -cne 'refs/heads/main' -or $env:CTX_PROTECTED -cne 'true' -or
+              $env:CTX_ATTEMPT -cne '1' -or $env:CTX_EVENT -cne 'workflow_dispatch' -or
+              $env:CTX_WORKFLOW_REF -cne 'loudply0-eng/khadimi-almoti-releases/.github/workflows/khadimi-bootstrap-contract-qa.yml@refs/heads/main' -or
+              $env:CONFIRM -cne 'BOOTSTRAP_CONTRACT_SYNTHETIC_ONLY_NO_RELEASE' -or $env:RUNNER_DEBUG -eq '1') { throw 'QA_SCOPE_HOLD' }
+          $sdks = @(& dotnet --list-sdks | Where-Object { $_ -match '^10\.0\.405 \[' })
+          if ($LASTEXITCODE -ne 0 -or $sdks.Count -ne 1) { throw 'QA_SDK10_EXACT_HOLD' }
+          $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+          $drive=[System.IO.DriveInfo]::new([IO.Path]::GetPathRoot($local))
+          if ($drive.DriveType -ne 'Fixed' -or $drive.DriveFormat -cne 'NTFS') { throw 'QA_NTFS_HOLD' }
+          Write-Host 'CREDENTIAL_FREE_NATIVE_PREFLIGHT_PASS'
+  native:
+    name: Exact private source compile and isolated synthetic bootstrap contract tests
+    needs: preflight
+    if: ${{ needs.preflight.result == 'success' && github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == 1 }}
+    # This dedicated environment must exist with explicit owner reviewer, main-only and no bypass BEFORE dispatch.
+    # Do not use khadimi-original-signing or allow implicit environment creation.
+    environment: khadimi-native-observation-qa
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Materialize only the fixed private review source (existing read-only deploy key)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: loudply0-eng/khadimi-almoti
+          ref: ${{ env.APPROVED_PRIVATE_SOURCE_COMMIT }}
+          path: private-native-pin
+          ssh-key: ${{ secrets.KHADIMI_SOURCE_READ_KEY }}
+          persist-credentials: false
+          fetch-depth: 1
+          lfs: false
+          submodules: false
+          sparse-checkout: |
+            /.qa/bootstrap-contract-20261227/reference/BootstrapDescriptorVerifier.cs
+            /.qa/bootstrap-contract-20261227/fixture/Program.cs
+            /.qa/bootstrap-contract-20261227/fixture/Run-ReferenceEntrypointHold.ps1
+            /.qa/bootstrap-contract-20261227/reference/Program.cs
+            /.qa/bootstrap-contract-20261227/reference/KhadimiRecoveryBootstrap.Reference.csproj
+            /.qa/bootstrap-contract-20261227/fixture/BootstrapContractFixture.csproj
+          sparse-checkout-cone-mode: false
+      - name: Verify fixed source and compile/run standalone native fixtures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $workspace=[IO.Path]::GetFullPath($env:GITHUB_WORKSPACE)
+          $checkout=[IO.Path]::GetFullPath((Join-Path $workspace 'private-native-pin'))
+          $qaParent=[IO.Path]::GetFullPath($env:RUNNER_TEMP)
+          $qa=[IO.Path]::GetFullPath((Join-Path $qaParent ('KhadimiBootstrapQA-'+[guid]::NewGuid().ToString('N'))))
+          if ($checkout -cne [IO.Path]::Combine($workspace,'private-native-pin') -or
+              [IO.Path]::GetDirectoryName($qa) -cne $qaParent -or (Test-Path -LiteralPath $qa)) { throw 'QA_PATH_HOLD' }
+          function Run-Exact([string]$Exe,[string[]]$Arguments,[string]$Directory,[int]$TimeoutMs) {
+            $si=[Diagnostics.ProcessStartInfo]::new($Exe)
+            $si.WorkingDirectory=$Directory;$si.UseShellExecute=$false;$si.CreateNoWindow=$true
+            $si.RedirectStandardOutput=$true;$si.RedirectStandardError=$true
+            foreach($a in $Arguments){$si.ArgumentList.Add($a)}
+            $p=[Diagnostics.Process]::Start($si)
+            if($null -eq $p){throw 'QA_CHILD_START_HOLD'}
+            try{
+              $out=$p.StandardOutput.ReadToEndAsync();$err=$p.StandardError.ReadToEndAsync()
+              if(!$p.WaitForExit($TimeoutMs)){$p.Kill($true);$p.WaitForExit();throw 'QA_CHILD_TIMEOUT_HOLD'}
+              return @{Exit=$p.ExitCode;Out=$out.GetAwaiter().GetResult();Err=$err.GetAwaiter().GetResult()}
+            } finally {$p.Dispose()}
+          }
+          function Require-CompileResult($Result,[string]$Stage) {
+            if($Result.Exit -ne 0){
+              $codes=@([regex]::Matches(($Result.Out+$Result.Err),'\b(?:CS|MSB|NETSDK|NU)\d{4}\b') | ForEach-Object {$_.Value} | Sort-Object -Unique | Select-Object -First 20)
+              Write-Host ('QA_'+$Stage+'_STOP_CODES='+($codes -join ','))
+              throw 'QA_COMPILE_HOLD'
+            }
+            Write-Host ('QA_'+$Stage+'_PASS')
+          }
+          try {
+            $git=Run-Exact 'git.exe' @('rev-parse','HEAD') $checkout 10000
+            if($git.Exit -ne 0 -or $git.Out.Trim() -cne $env:APPROVED_PRIVATE_SOURCE_COMMIT){throw 'QA_SOURCE_COMMIT_HOLD'}
+            # Materialize exact fixed Git object bytes, never Windows working-tree text conversion.
+            $env:GIT_NO_LAZY_FETCH='1';$env:GIT_TERMINAL_PROMPT='0'
+            $null=New-Item -Path $qa -ItemType Directory
+            $null=New-Item -Path (Join-Path $qa 'fixture') -ItemType Directory
+            $null=New-Item -Path (Join-Path $qa 'reference') -ItemType Directory
+            function Import-PinnedBlob([string]$SourcePath,[string]$ExpectedBlob,[int]$Size,[string]$ExpectedSha,[string]$DestinationName) {
+              if($SourcePath -cnotmatch '^\.qa/bootstrap-contract-20261227/(?:fixture|reference)/[A-Za-z0-9.-]+$' -or $SourcePath -cne ('.qa/bootstrap-contract-20261227/'+$DestinationName)){throw 'QA_BLOB_SCOPE_HOLD'}
+              if($ExpectedBlob -cnotmatch '^[0-9a-f]{40}$' -or $ExpectedSha -cnotmatch '^[0-9a-f]{64}$' -or $Size -lt 1 -or $Size -gt 32768 -or
+                 $DestinationName -cnotin @('reference/BootstrapDescriptorVerifier.cs','fixture/Program.cs','fixture/Run-ReferenceEntrypointHold.ps1','reference/Program.cs','reference/KhadimiRecoveryBootstrap.Reference.csproj','fixture/BootstrapContractFixture.csproj')){throw 'QA_BLOB_SCOPE_HOLD'}
+              $pin=Run-Exact 'git.exe' @('rev-parse','--verify',($env:APPROVED_PRIVATE_SOURCE_COMMIT+':'+$SourcePath)) $checkout 10000
+              if($pin.Exit-ne 0 -or $pin.Out.Trim() -cne $ExpectedBlob){throw 'QA_BLOB_OID_HOLD'}
+              $kind=Run-Exact 'git.exe' @('cat-file','-t',$ExpectedBlob) $checkout 10000
+              $length=Run-Exact 'git.exe' @('cat-file','-s',$ExpectedBlob) $checkout 10000
+              if($kind.Exit-ne 0 -or $kind.Out.Trim() -cne 'blob' -or $length.Exit-ne 0 -or $length.Out.Trim() -cne [string]$Size){throw 'QA_BLOB_TYPE_SIZE_HOLD'}
+              $si=[Diagnostics.ProcessStartInfo]::new('git.exe')
+              $si.WorkingDirectory=$checkout;$si.UseShellExecute=$false;$si.CreateNoWindow=$true
+              $si.RedirectStandardOutput=$true;$si.RedirectStandardError=$true
+              foreach($a in @('cat-file','blob',$ExpectedBlob)){$si.ArgumentList.Add($a)}
+              $proc=[Diagnostics.Process]::Start($si)
+              if($null -eq $proc){throw 'QA_BLOB_START_HOLD'}
+              $cancel=[Threading.CancellationTokenSource]::new(10000)
+              try {
+                $stderr=$proc.StandardError.ReadToEndAsync();$stream=$proc.StandardOutput.BaseStream
+                [byte[]]$buf=[byte[]]::new($Size+1);$count=0
+                while($count -lt $buf.Length){
+                  $n=$stream.ReadAsync($buf,$count,($buf.Length-$count),$cancel.Token).GetAwaiter().GetResult()
+                  if($n -eq 0){break};$count+=$n
+                }
+                if($count -ne $Size -or !$proc.WaitForExit(10000) -or $proc.ExitCode -ne 0 -or $stderr.GetAwaiter().GetResult().Length -ne 0){throw 'QA_BLOB_STREAM_HOLD'}
+                [byte[]]$raw=$buf[0..($Size-1)]
+                if([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($raw)).ToLowerInvariant() -cne $ExpectedSha){throw 'QA_BLOB_SHA_HOLD'}
+              } finally {
+                if(!$proc.HasExited){$proc.Kill($true);$proc.WaitForExit()};$proc.Dispose();$cancel.Dispose()
+              }
+              $destination=[IO.Path]::GetFullPath((Join-Path $qa $DestinationName))
+              $allowedParents=@((Join-Path $qa 'fixture'),(Join-Path $qa 'reference'))
+              if([IO.Path]::GetDirectoryName($destination) -cnotin $allowedParents -or (Test-Path -LiteralPath $destination)){throw 'QA_COPY_SCOPE_HOLD'}
+              [IO.File]::WriteAllBytes($destination,$raw)
+              if((Get-Item -LiteralPath $destination).Length -ne $Size -or (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedSha){throw 'QA_COPY_HOLD'}
+            }
+            Import-PinnedBlob '.qa/bootstrap-contract-20261227/reference/BootstrapDescriptorVerifier.cs' '894533a74cccabdc5b5da085cc6e255ce701c8c6' 14896 '25b002e36b378fbee8ba0dee8fc0776141cb7199b413d3e5ae2f430eda7e7c93' 'reference/BootstrapDescriptorVerifier.cs'
+            Import-PinnedBlob '.qa/bootstrap-contract-20261227/fixture/Program.cs' '0f6f1ba35388f3be13753f109cf227a01932612d' 16069 '031f086bc2d547f01ccebe9f5e915a82245fddc70e6d4573fc83faa2be014015' 'fixture/Program.cs'
+            Import-PinnedBlob '.qa/bootstrap-contract-20261227/fixture/Run-ReferenceEntrypointHold.ps1' 'b47aeb131a6fb7adb4e6e3e9e4a849271e910fab' 5616 'bcf5975021a6a1550abc0ecc5d0ecd80026ef8852cbcc7000b250f771198d454' 'fixture/Run-ReferenceEntrypointHold.ps1'
+            Import-PinnedBlob '.qa/bootstrap-contract-20261227/reference/Program.cs' '7b3880ebad6ba6b1d374853a0b2a8eab78f6c806' 683 '949df6dfd65cc3d2a248b6cb0f197f8df3c2866aae7ef92c547ec68dd12405da' 'reference/Program.cs'
+            Import-PinnedBlob '.qa/bootstrap-contract-20261227/reference/KhadimiRecoveryBootstrap.Reference.csproj' '894ee30c0807f543f1dd1e55b8729a7094ec0314' 428 'f51e6f99c1e9fd861c4a6f5084afb9bf3e51432ca8e9005b907ea7b6d364cc02' 'reference/KhadimiRecoveryBootstrap.Reference.csproj'
+            Import-PinnedBlob '.qa/bootstrap-contract-20261227/fixture/BootstrapContractFixture.csproj' '7d25ea7974618032054a7909859b4b85a1b13c17' 572 '2f3b14f3af338ecff95f4e3bf9bd0c03b7523d72eae42ebf8882d6a471b69284' 'fixture/BootstrapContractFixture.csproj'
+            Write-Host 'QA_EXACT_SIX_GIT_BLOBS_PASS'
+            $sdkResult=Run-Exact 'dotnet.exe' @('--list-sdks') $qa 10000
+            if($sdkResult.Exit -ne 0 -or @($sdkResult.Out -split '\r?\n' | Where-Object {$_ -match '^10\.0\.405 \['}).Count -ne 1){throw 'QA_SDK_HOLD'}
+            [IO.File]::WriteAllText((Join-Path $qa 'global.json'),'{"sdk":{"version":"10.0.405","rollForward":"disable"}}')
+            [IO.File]::WriteAllText((Join-Path $qa 'NuGet.Config'),'<configuration><packageSources><clear/></packageSources></configuration>')
+            $env:NUGET_PACKAGES=Join-Path $qa 'nuget-local';$env:NUGET_XMLDOC_MODE='skip'
+            $env:DOTNET_CLI_HOME=Join-Path $qa 'dotnet-local'
+            # Build separately: only fixture defines SYNTHETIC_BOOTSTRAP_FIXTURE.
+            foreach($project in @('reference/KhadimiRecoveryBootstrap.Reference.csproj','fixture/BootstrapContractFixture.csproj')){
+              $restore=Run-Exact 'dotnet.exe' @('restore',$project,'--configfile','NuGet.Config','--verbosity','quiet','-p:NuGetAudit=false') $qa 180000
+              Require-CompileResult $restore 'RESTORE'
+              $build=Run-Exact 'dotnet.exe' @('build',$project,'-c','Release','--no-restore','--verbosity','quiet','-warnaserror') $qa 180000
+              Require-CompileResult $build 'COMPILE'
+            }
+            $fixtureExe=[IO.Path]::GetFullPath((Join-Path $qa 'fixture/bin/Release/net10.0/KhadimiRecoveryBootstrap.ContractFixture.exe'))
+            $fixtureRoot=Join-Path $qa 'fixture';$fixedRelative=@('bin','Release','net10.0','KhadimiRecoveryBootstrap.ContractFixture.exe')
+            $cur=$fixtureRoot
+            foreach($part in @('')+$fixedRelative){
+              if($part){$cur=[IO.Path]::Combine($cur,$part)}
+              $item=Get-Item -LiteralPath $cur -ErrorAction Stop
+              if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or (($part -ceq 'KhadimiRecoveryBootstrap.ContractFixture.exe') -eq $item.PSIsContainer)){throw 'QA_FIXTURE_PATH_HOLD'}
+            }
+            if($cur -cne $fixtureExe){throw 'QA_FIXTURE_PATH_HOLD'}
+            $test=Run-Exact $fixtureExe @() (Split-Path -Parent $fixtureExe) 120000
+            $expected=@('PASS_INITIAL_EXACT_ANCHOR_REFERENCE_ONLY','PASS_ORIGINAL_PIN_REJECTS_EPHEMERAL','PASS_WRONG_DOMAIN_SIGNER_PSS_ALGORITHM','PASS_MALFORMED_TRAILING_WEAK_SPKI','PASS_INVALID_UTF8_BOM_SIGNATURE_PAYLOAD','PASS_NONCANONICAL_UNKNOWN_DUPLICATE_HOLD','PASS_EXACT_SEPARATE_CHANNEL_ANCHOR_IDENTITY','PASS_VERSION_LENGTH_HASH_BOUNDS','PASS_REFERENCE_BRIDGE_LINKAGE_REQUIRED','PASS_REFERENCE_OWNER_EXACT_ENVELOPE_ROOT_REQUIRED','PASS_INITIAL_LINEAGE_ANCHOR_ROOT_REQUIRED','PASS_ROTATION_SAME_BRIDGE_EXACT_BYTES','PASS_REPLAY_SKIP_PREDECESSOR_HELPER_ROLLBACK_HOLD','PASS_BRIDGE_MONOTONIC_EXACT_LINKAGE','PASS_OLD_ANCHOR_BYTE_IDENTITY_NEW_BRIDGE_HOLD','PASS_REFERENCE_RESET_IS_NOT_TRUSTED_LINEAGE','PASS_HELPER_READ_ONLY_HASH_AND_REREAD','SYNTHETIC_BOOTSTRAP_LINEAGE_PASS=17','NO_PROVISION_NO_LAUNCH_NO_RECOVERY_NO_REPLACE_NO_COMMIT')
+            $lines=@($test.Out -split '\r?\n' | Where-Object {$_})
+            if($test.Exit-ne 0 -or $test.Err -or $lines.Count-ne $expected.Count){throw 'QA_BOOTSTRAP_CONTRACT_HOLD'}
+            for($i=0;$i -lt $expected.Count;$i++){if($lines[$i] -cne $expected[$i]){throw 'QA_BOOTSTRAP_MARKERS_HOLD'}}
+            foreach($line in $expected){Write-Host $line}
+            $guard=Join-Path $qa 'fixture/Run-ReferenceEntrypointHold.ps1'
+            if((Get-FileHash -LiteralPath $guard -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'bcf5975021a6a1550abc0ecc5d0ecd80026ef8852cbcc7000b250f771198d454'){throw 'QA_GUARD_HOLD'}
+            $held=Run-Exact 'pwsh.exe' @('-NoLogo','-NoProfile','-NonInteractive','-File',$guard,'-QaRoot',$qa) $qa 120000
+            $holdExpected=@('PASS_REFERENCE_APPHOST_NO_ARGS_EXIT86','PASS_REFERENCE_APPHOST_RECOVERY_PATH_EXIT86','PASS_REFERENCE_APPHOST_INSTALL_PATH_EXIT86','PASS_REFERENCE_APPHOST_FALSE_PROVISION_EXIT86','PASS_REFERENCE_APPHOST_FALSE_LAUNCH_EXIT86','PASS_REFERENCE_APPHOST_MALFORMED_EXIT86','REFERENCE_APPHOST_HELD_EXIT86_NO_OBSERVED_FIXTURE_MUTATIONS=6','NO_PROVISION_NO_LAUNCH_NO_RECOVERY_NO_REPLACE_NO_COMMIT')
+            $holdLines=@($held.Out -split '\r?\n' | Where-Object {$_})
+            if($held.Exit-ne 0 -or $held.Err -or $holdLines.Count-ne $holdExpected.Count){throw 'QA_REFERENCE_ENTRY_HOLD'}
+            for($i=0;$i -lt $holdExpected.Count;$i++){if($holdLines[$i] -cne $holdExpected[$i]){throw 'QA_REFERENCE_MARKERS_HOLD'}}
+            foreach($line in $holdExpected){Write-Host $line}
+            Write-Host 'BOOTSTRAP_SYNTHETIC_ONLY_SDK=10.0.405'
+            Write-Host 'NO_RELEASE_NO_SIGN_NO_ARTIFACT'
+          } finally {
+            # Fresh disposable runner paths only. Never remove any user or shared path.
+            if([IO.Path]::GetDirectoryName($qa) -ceq $qaParent -and [IO.Path]::GetFileName($qa) -cmatch '^KhadimiBootstrapQA-[0-9a-f]{32}$' -and (Test-Path -LiteralPath $qa)) {
+              Remove-Item -LiteralPath $qa -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
