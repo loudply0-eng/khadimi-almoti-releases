@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 25
     environment: khadimi-native-observation-qa
     env:
-      QA_SOURCE_COMMIT: "92dce43c127d76589adec0fac695f8ded042a74f"
+      QA_SOURCE_COMMIT: "3b15476108031549fa5f8b40e4fecdbca430f175"
     defaults:
       run:
         shell: pwsh
@@ -493,7 +493,7 @@ jobs:
               raw=(p/"packages.lock.json").read_bytes()
               need(len(raw)==4594 and h(raw)=="2d88f64a4a9f76bb1437563f9042f2830e282f9d96454e75df4275c4c847fdb1")
               mraw=(root/"provenance/private-manifest.json").read_bytes()
-              need(len(mraw)==9787 and h(mraw)=="8fe2a75a8b1c8577636f5f8b59233e3ad93616ba047c1c5b480f7794a4499f15")
+              need(len(mraw)==9787 and h(mraw)=="5dbd09f3352d6a398947e154a396cb895576bc0d88b08eafef6d19fa6a22942d")
               m=json.loads(mraw)
               expected=set()
               for e in m["entries"]:
@@ -582,7 +582,7 @@ jobs:
           def path_ok(p):
               return type(p) is str and 0<len(p)<=180 and all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*",s) and not s.endswith(".") and s.lower().split(".")[0] not in {"con","prn","aux","nul",*[f"com{i}" for i in range(1,10)],*[f"lpt{i}" for i in range(1,10)]} for s in p.split("/"))
           def parse_manifest(raw):
-              need(len(raw)==9787 and sha(raw)=="8fe2a75a8b1c8577636f5f8b59233e3ad93616ba047c1c5b480f7794a4499f15" and blob(raw)=="1952caf9d1568160e5b750f3bd93f567b53eec5d","QA_MANIFEST_PIN_HOLD")
+              need(len(raw)==9787 and sha(raw)=="5dbd09f3352d6a398947e154a396cb895576bc0d88b08eafef6d19fa6a22942d" and blob(raw)=="490cf3eb61cca119054fe79aa3bb2a0064fbc557","QA_MANIFEST_PIN_HOLD")
               m=strict_json(raw)
               need(set(m)=={"schema","original_commit","original_tree","entries","guard","helpers"} and m["schema"]=="khadimi-owned-inert-view-private-allowlist-v1" and m["original_commit"]=="18e6af84bc28f01c202e0b0ff5752293c55505c1" and m["original_tree"]=="eb89edae80ab66f3ad6a85b00bd5437c12f041ef","QA_MANIFEST_SCHEMA_HOLD")
               need(type(m["entries"]) is list and len(m["entries"])==40,"QA_MANIFEST_COUNT_HOLD")
@@ -607,7 +607,7 @@ jobs:
                   need(type(e) is dict and set(e)=={"path","mode","size","sha256","git_blob"},"QA_HELPER_SCHEMA_HOLD")
                   p=e["path"];name=pathlib.PurePosixPath(p).name
                   need(p==".qa/owned-inert-view/"+name and name in helper_names and name not in actual_helpers and p.lower() not in names and e["mode"]=="100644","QA_HELPER_PATH_HOLD")
-                  need(type(e["size"]) is int and 0<e["size"]<=(26313 if name=="OwnedInertViewHelper.cs" else 25000) and re.fullmatch(r"[0-9a-f]{64}",e["sha256"]) and re.fullmatch(r"[0-9a-f]{40}",e["git_blob"]),"QA_HELPER_PIN_HOLD")
+                  need(type(e["size"]) is int and 0<e["size"]<=(30018 if name=="OwnedInertViewHelper.cs" else 25000) and re.fullmatch(r"[0-9a-f]{64}",e["sha256"]) and re.fullmatch(r"[0-9a-f]{40}",e["git_blob"]),"QA_HELPER_PIN_HOLD")
                   actual_helpers.add(name);names.add(p.lower())
               need(actual_helpers==helper_names,"QA_HELPER_SET_HOLD")
               need(scope=={"compile":38,"provenance":2},"QA_ENTRY_COUNT_HOLD")
@@ -687,7 +687,7 @@ jobs:
               run(["config","remote.origin.partialclonefilter","blob:none"])
               run(["fetch","--quiet","--no-tags","--depth=1","--filter=blob:none","origin",commit],timeout=90)
               need(run(["rev-parse","FETCH_HEAD"]).strip()==commit.encode(),"QA_SOURCE_COMMIT_HOLD")
-              need(run(["rev-parse",commit+"^{tree}"]).strip()==b"4f18f36dd486bc05cd662298f9b2e3145d5c15bb","QA_SOURCE_TREE_HOLD")
+              need(run(["rev-parse",commit+"^{tree}"]).strip()==b"ad531218de48134822ac67d8e96c4d320764cc38","QA_SOURCE_TREE_HOLD")
               def inventory():
                   raw=run(["cat-file","--batch-all-objects","--batch-check=%(objectname) %(objecttype)"],limit=65536)
                   out={}
@@ -707,9 +707,9 @@ jobs:
                   data=run(["cat-file","blob",oid],limit=size)
                   need(len(data)==size and blob(data)==oid,"QA_BLOB_BYTES_HOLD")
                   return data
-              raw=read_blob(".qa/real-view-r2/manifest.json","1952caf9d1568160e5b750f3bd93f567b53eec5d",9787)
+              raw=read_blob(".qa/real-view-r2/manifest.json","490cf3eb61cca119054fe79aa3bb2a0064fbc557",9787)
               m=parse_manifest(raw)
-              approved={e["git_blob"] for e in [*m["entries"],m["guard"],*m["helpers"]]}|{"1952caf9d1568160e5b750f3bd93f567b53eec5d"}
+              approved={e["git_blob"] for e in [*m["entries"],m["guard"],*m["helpers"]]}|{"490cf3eb61cca119054fe79aa3bb2a0064fbc557"}
               def reader(e):
                   data=read_blob(e["path"],e["git_blob"],e["size"])
                   need({oid for oid,kind in inventory().items() if kind==b"blob"}<=approved,"QA_UNAPPROVED_BLOB_HOLD")
