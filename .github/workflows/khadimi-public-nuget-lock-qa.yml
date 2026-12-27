@@ -1,0 +1,187 @@
+name: Khadimi synthetic official dependency lock QA
+on:
+  workflow_dispatch:
+    inputs:
+      expected_reviewed_sha:
+        required: true
+        type: string
+      confirmation:
+        required: true
+        type: choice
+        options:
+          - LOCK_PUBLIC_NUGET_ONLY
+permissions: {}
+concurrency:
+  group: khadimi-public-nuget-lock-qa
+  cancel-in-progress: false
+jobs:
+  package-lock:
+    if: github.repository_id == '1468493536' && github.actor_id == '277810005' && github.triggering_actor == github.actor && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == 1 && github.sha == inputs.expected_reviewed_sha && github.workflow_sha == github.sha && inputs.confirmation == 'LOCK_PUBLIC_NUGET_ONLY'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Restore only the fixed public dependency set
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $env:DOTNET_NOLOGO = '1'
+          $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+          $env:DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE = 'true'
+          $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
+          $env:MSBUILDNOINPROCNODE = '1'
+          $env:MSBUILDDISABLENODEREUSE = '1'
+          $sdk = Join-Path $env:ProgramFiles 'dotnet\dotnet.exe'
+          if (-not (Test-Path -LiteralPath $sdk -PathType Leaf)) { throw 'SDK_NOT_FOUND' }
+          $root = Join-Path $env:RUNNER_TEMP ('KhadimiPublicDependencyQA-' + [Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $root | Out-Null
+          try {
+            $project = Join-Path $root "project"
+            New-Item -ItemType Directory -Path $project | Out-Null
+            Push-Location $project
+            @'
+          {"sdk":{"version":"10.0.405","rollForward":"disable","allowPrerelease":false}}
+          '@ | Set-Content -LiteralPath global.json -Encoding utf8NoBOM
+            if ((& $sdk --version) -cne '10.0.405' -or $LASTEXITCODE -ne 0) { throw 'SDK_PIN_REFUSED' }
+            @'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <OutputType>WinExe</OutputType>
+              <TargetFramework>net10.0-windows</TargetFramework>
+              <UseWPF>true</UseWPF>
+              <Nullable>enable</Nullable>
+              <ImplicitUsings>disable</ImplicitUsings>
+              <AssemblyName>KhadimiRealViewInertFixture</AssemblyName>
+              <RootNamespace>KhadimiNext</RootNamespace>
+              <ApplicationIcon>Assets\Khadimi.ico</ApplicationIcon>
+              <SelfContained>false</SelfContained>
+              <PublishSingleFile>false</PublishSingleFile>
+              <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+              <NuGetAudit>true</NuGetAudit>
+              <NuGetAuditMode>all</NuGetAuditMode>
+              <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+              <NuGetAuditLevel>low</NuGetAuditLevel>
+              <WarningsAsErrors>NU1900;NU1901;NU1902;NU1903;NU1904;NU1905</WarningsAsErrors>
+            </PropertyGroup>
+            <ItemGroup>
+              <EmbeddedResource Include="src/Resources/UpdatePublisherPublicKey.pem" LogicalName="KhadimiNext.UpdatePublisherPublicKey.pem" />
+              <PackageReference Include="NAudio" Version="2.2.1" />
+              <PackageReference Include="System.Speech" Version="10.0.14" />
+              <PackageReference Include="PdfPig" Version="0.1.16" />
+              <PackageReference Include="ClosedXML" Version="0.105.1" />
+            </ItemGroup>
+          </Project>
+          '@ | Set-Content -LiteralPath Fixture.csproj -Encoding utf8NoBOM
+            @'
+          <?xml version="1.0" encoding="utf-8"?>
+          <configuration>
+            <packageSources><clear/><add key="nuget.org" value="https://api.nuget.org/v3/index.json" protocolVersion="3"/></packageSources>
+            <packageSourceMapping><clear/><packageSource key="nuget.org"><package pattern="*"/></packageSource></packageSourceMapping>
+            <auditSources><clear/><add key="nuget.org" value="https://api.nuget.org/v3/index.json" protocolVersion="3"/></auditSources>
+            <fallbackPackageFolders><clear/></fallbackPackageFolders>
+            <disabledPackageSources><clear/></disabledPackageSources>
+          </configuration>
+          '@ | Set-Content -LiteralPath NuGet.Config -Encoding utf8NoBOM
+            $env:NUGET_PACKAGES = Join-Path $root 'packages'
+            $env:NUGET_HTTP_CACHE_PATH = Join-Path $root 'http-cache'
+            $env:NUGET_PLUGINS_CACHE_PATH = Join-Path $root 'plugins-cache'
+            $env:NUGET_SCRATCH = Join-Path $root 'scratch'
+            # No inherited plugin/provider/profile or fallback discovery.
+            $python = (Get-Command python.exe -CommandType Application -ErrorAction Stop).Source
+            $pathDirs = @((Split-Path -Parent $sdk), (Split-Path -Parent $python), (Join-Path $env:SystemRoot 'System32'), $env:SystemRoot) | Select-Object -Unique
+            $pluginRoots = @()
+            if ($env:USERPROFILE) { $pluginRoots += (Join-Path $env:USERPROFILE '.nuget\plugins') }
+            if ($env:LOCALAPPDATA) { $pluginRoots += (Join-Path $env:LOCALAPPDATA 'NuGet\CredentialProviders') }
+            foreach ($pluginRoot in $pluginRoots) {
+              if ((Test-Path -LiteralPath $pluginRoot) -and @(Get-ChildItem -LiteralPath $pluginRoot -Force -ErrorAction Stop).Count -gt 0) { throw 'INHERITED_PLUGIN_DISCOVERY_HOLD' }
+            }
+            foreach ($dir in $pathDirs) {
+              if (@(Get-ChildItem -LiteralPath $dir -Filter 'nuget-plugin-*' -Force -ErrorAction Stop).Count -gt 0) { throw 'PATH_PLUGIN_DISCOVERY_HOLD' }
+            }
+            $env:PATH = $pathDirs -join ';'
+            foreach ($name in @('NUGET_PLUGIN_PATHS','NUGET_NETCORE_PLUGIN_PATHS','NUGET_NETFX_PLUGIN_PATHS','NUGET_CREDENTIALPROVIDERS_PATH')) {
+              [Environment]::SetEnvironmentVariable($name, $null, 'Process')
+            }
+            $env:DOTNET_CLI_HOME = Join-Path $root 'dotnet-home'
+            $env:USERPROFILE = Join-Path $root 'profile'
+            $env:HOME = $env:USERPROFILE
+            $env:APPDATA = Join-Path $env:USERPROFILE 'AppData\Roaming'
+            $env:LOCALAPPDATA = Join-Path $env:USERPROFILE 'AppData\Local'
+            $env:NUGET_CREDENTIALPROVIDERS_PATH = Join-Path $root 'empty'
+            foreach ($dir in @($env:DOTNET_CLI_HOME,$env:APPDATA,$env:LOCALAPPDATA,$env:NUGET_CREDENTIALPROVIDERS_PATH)) {
+              New-Item -ItemType Directory -Path $dir | Out-Null
+            }
+            $env:RestoreAdditionalProjectSources = ''
+            $env:RestoreFallbackFolders = ''
+            # Remove inherited GitHub service credentials from this step's child environment.
+            # Do not log credential names or values. Nothing is changed on the runner service itself.
+            foreach ($item in (Get-ChildItem Env:)) {
+              if ($item.Name -match 'TOKEN|SECRET|PASSWORD|PRIVATE_KEY|CREDENTIAL|API_KEY|AUTHORIZATION' -and $item.Name -ne 'NUGET_CREDENTIALPROVIDERS_PATH') {
+                [Environment]::SetEnvironmentVariable($item.Name, $null, 'Process')
+              }
+            }
+            & $sdk restore Fixture.csproj --configfile NuGet.Config --packages $env:NUGET_PACKAGES --use-lock-file --no-http-cache --disable-parallel --verbosity quiet --tl:off '-p:RestoreAdditionalProjectSources=' '-p:RestoreFallbackFolders=' '-p:DisableImplicitNuGetFallbackFolder=true' *> restore.private.log
+            if ($LASTEXITCODE -ne 0) { throw 'OFFICIAL_RESTORE_REFUSED' }
+            $py = @'
+          import base64, hashlib, json, pathlib, re
+          root = pathlib.Path.cwd()
+          raw = (root / "packages.lock.json").read_bytes()
+          def need(v):
+              if not v: raise ValueError("LOCK_VALIDATION_REFUSED")
+          def unique(pairs):
+              out = {}
+              for k,v in pairs:
+                  need(k not in out); out[k]=v
+              return out
+          d = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)
+          need(0 < len(raw) <= 65536 and set(d)=={"version","dependencies"} and d["version"] in (1,2))
+          need(len(d["dependencies"])==1)
+          tfm, graph = next(iter(d["dependencies"].items()))
+          need(tfm in ("net10.0-windows7.0", "net10.0-windows") and 4<=len(graph)<=128)
+          direct = {"naudio":"2.2.1","system.speech":"10.0.14","pdfpig":"0.1.16","closedxml":"0.105.1"}
+          names={}; manifest=[]
+          for name, spec in graph.items():
+              key=name.lower(); need(key not in names and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}",key))
+              names[key]=spec
+              need(set(spec)<= {"type","requested","resolved","contentHash","dependencies"} and spec.get("type") in ("Direct","Transitive"))
+              version=spec["resolved"]; need(re.fullmatch(r"[0-9][a-zA-Z0-9.+-]{0,79}",version))
+              need((spec["type"]=="Direct")== (key in direct))
+              if key in direct: need(version==direct[key])
+              p=root.parent/"packages"/key/version.lower()/(key+"."+version.lower()+".nupkg")
+              need(p.is_file() and not p.is_symlink() and 0<p.stat().st_size<=500_000_000)
+              h256=hashlib.sha256(); h512=hashlib.sha512()
+              with p.open("rb") as f:
+                  for chunk in iter(lambda:f.read(1024*1024),b""): h256.update(chunk); h512.update(chunk)
+              need(base64.b64encode(h512.digest()).decode("ascii")==spec["contentHash"])
+              manifest.append({"id":name,"version":version,"sha256":h256.hexdigest(),"sha512":spec["contentHash"],"bytes":p.stat().st_size})
+          need(set(direct)<=set(names))
+          for spec in names.values():
+              for dep in spec.get("dependencies",{}): need(dep.lower() in names)
+          expected={(m["id"].lower(), m["version"].lower()) for m in manifest}
+          actual={(p.parent.parent.name,p.parent.name) for p in (root.parent/"packages").glob("*/*/*.nupkg")}
+          need(actual==expected)
+          # Emit only dependency metadata; exact lock bytes are base64 in indexed chunks.
+          def emit(label, payload):
+              b64=base64.b64encode(payload).decode("ascii")
+              chunks=[b64[i:i+2000] for i in range(0,len(b64),2000)]
+              need(1<=len(chunks)<=64)
+              print(f"{label}_SHA256={hashlib.sha256(payload).hexdigest()}")
+              print(f"{label}_BYTES={len(payload)}")
+              print(f"{label}_CHUNKS={len(chunks)}")
+              for i,chunk in enumerate(chunks,1): print(f"{label}_{i:03d}={chunk}")
+          manifest_raw=json.dumps(sorted(manifest,key=lambda x:x["id"].lower()),sort_keys=True,separators=(",",":"),ensure_ascii=True).encode("ascii")
+          emit("PUBLIC_NUGET_LOCK",raw)
+          emit("PUBLIC_NUGET_PACKAGES",manifest_raw)
+          print(f"PUBLIC_NUGET_PACKAGE_COUNT={len(manifest)}")
+          print("OFFICIAL_DEPENDENCY_LOCK_PASS")
+          '@
+            $py | Set-Content -LiteralPath verify.py -Encoding utf8NoBOM
+            & $python -I verify.py 2> verifier.private.log
+            if ($LASTEXITCODE -ne 0) { throw 'LOCK_VALIDATION_REFUSED' }
+            Write-Output 'NO_PRIVATE_SOURCE_NO_SIGNING_NO_BUILD_NO_ARTIFACT_NO_RELEASE'
+          } finally {
+            Pop-Location
+            Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop
+          }
