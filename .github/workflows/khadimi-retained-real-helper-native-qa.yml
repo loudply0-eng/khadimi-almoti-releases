@@ -939,8 +939,17 @@ jobs:
           if($root-cne $env:QA_ROOT -or [IO.File]::ReadAllText((Join-Path $root 'PREPARE.completed'))-cne $nonce){throw 'QA_SCOPE_HOLD'}
           $script=Join-Path $root 'review-tools\exercise-native.ps1'
           if((Get-FileHash -LiteralPath $script -Algorithm SHA256).Hash.ToLowerInvariant()-cne 'a1cd9a1b8bbd870530c56adc9f93b67fae98c7efaf872d01870a124c0463174a'){throw 'QA_PHASE_PIN_HOLD'}
+          $global:LASTEXITCODE=0
           & $script -Phase PROVISION
-          if($LASTEXITCODE-ne 0){throw 'QA_RETAINED_PROVISION_HOLD'}
+          $phaseOk=$?; $phaseCode=$LASTEXITCODE
+          if(!$phaseOk -or $null-eq $phaseCode -or $phaseCode-ne 0){throw 'QA_RETAINED_PROVISION_HOLD'}
+          $completed=Get-Item -LiteralPath (Join-Path $root 'PROVISION.completed') -Force -ErrorAction Stop
+          if($completed.PSIsContainer -or ($completed.Attributes-band [IO.FileAttributes]::ReparsePoint)-ne 0 -or $completed.Length-ne 32 -or [IO.File]::ReadAllText($completed.FullName)-cne $nonce){throw 'QA_RETAINED_PROVISION_COMPLETION_HOLD'}
+          foreach($part in @('Program','Python')){
+            $name='KhadimiRetainedQA-'+$nonce+'-PROVISION-'+$part
+            if(@(Get-NetFirewallRule -PolicyStore ActiveStore -ErrorAction Stop|Where-Object Name -ceq $name).Count-ne 0 -or @(Get-NetFirewallRule -PolicyStore PersistentStore -ErrorAction Stop|Where-Object Name -ceq $name).Count-ne 0){throw 'QA_RETAINED_PROVISION_RULE_CLOSURE_HOLD'}
+          }
+          Write-Output 'QA_RETAINED_PROVISION_COMPLETION_RULE_CLOSURE_PASS'
       - name: Launch fresh owned real retained helper audit and reject tampering
         run: |
           $ErrorActionPreference='Stop';$nonce=$env:KHADIMI_RETAINED_FIXTURE_NONCE
@@ -949,8 +958,17 @@ jobs:
           if($root-cne $env:QA_ROOT -or [IO.File]::ReadAllText((Join-Path $root 'PROVISION.completed'))-cne $nonce){throw 'QA_SCOPE_HOLD'}
           $script=Join-Path $root 'review-tools\exercise-native.ps1'
           if((Get-FileHash -LiteralPath $script -Algorithm SHA256).Hash.ToLowerInvariant()-cne 'a1cd9a1b8bbd870530c56adc9f93b67fae98c7efaf872d01870a124c0463174a'){throw 'QA_PHASE_PIN_HOLD'}
+          $global:LASTEXITCODE=0
           & $script -Phase AUDIT
-          if($LASTEXITCODE-ne 0){throw 'QA_RETAINED_AUDIT_HOLD'}
+          $phaseOk=$?; $phaseCode=$LASTEXITCODE
+          if(!$phaseOk -or $null-eq $phaseCode -or $phaseCode-ne 0){throw 'QA_RETAINED_AUDIT_HOLD'}
+          $completed=Get-Item -LiteralPath (Join-Path $root 'AUDIT.completed') -Force -ErrorAction Stop
+          if($completed.PSIsContainer -or ($completed.Attributes-band [IO.FileAttributes]::ReparsePoint)-ne 0 -or $completed.Length-ne 32 -or [IO.File]::ReadAllText($completed.FullName)-cne $nonce){throw 'QA_RETAINED_AUDIT_COMPLETION_HOLD'}
+          foreach($part in @('Program','Python')){
+            $name='KhadimiRetainedQA-'+$nonce+'-AUDIT-'+$part
+            if(@(Get-NetFirewallRule -PolicyStore ActiveStore -ErrorAction Stop|Where-Object Name -ceq $name).Count-ne 0 -or @(Get-NetFirewallRule -PolicyStore PersistentStore -ErrorAction Stop|Where-Object Name -ceq $name).Count-ne 0){throw 'QA_RETAINED_AUDIT_RULE_CLOSURE_HOLD'}
+          }
+          Write-Output 'QA_RETAINED_AUDIT_COMPLETION_RULE_CLOSURE_PASS'
           $guard=Join-Path $root 'package-recheck.py'
           if($env:QA_PACKAGE_RECHECK_SHA-cnotmatch '^[0-9a-f]{64}$' -or (Get-FileHash -LiteralPath $guard -Algorithm SHA256).Hash.ToLowerInvariant()-cne $env:QA_PACKAGE_RECHECK_SHA){throw 'QA_PACKAGE_RECHECK_HOLD'}
           & 'C:\hostedtoolcache\windows\Python\3.12.10\x64\python.exe' -I -B $guard post
@@ -960,7 +978,7 @@ jobs:
         if: always()
         run: |
           $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
-          $stage='SCOPE'
+          $stage='SCOPE';$script:entryKind='NONE';$script:entryArea='NONE';$script:entryReadOnly='NO'
           function Need([bool]$v){if(!$v){throw 'QA_RETAINED_CLEANUP_HOLD'}}
           function Lookup([string]$p){try{return Get-Item -LiteralPath $p -Force -ErrorAction Stop}catch [System.Management.Automation.ItemNotFoundException]{return $null}}
           try{
@@ -981,14 +999,74 @@ jobs:
               if($null-ne $a){Need ($null-ne $b);foreach($m in @($a,$b)){Need (!$m.PSIsContainer -and ($m.Attributes-band [IO.FileAttributes]::ReparsePoint)-eq 0 -and $m.Length-eq 32 -and [IO.File]::ReadAllText($m.FullName)-ceq $nonce)}}
               else{Need ($null-eq $b)}
             }
+            # Keep ownership marker until last; no recursive deletion/retry of unknown tree.
             $stage='TREE';$queue=[Collections.Generic.Queue[string]]::new();$queue.Enqueue($root);$count=0;$bytes=[long]0
+            $files=[Collections.Generic.List[string]]::new();$dirs=[Collections.Generic.List[string]]::new()
             while($queue.Count-gt 0){
               foreach($i in @(Get-ChildItem -LiteralPath $queue.Dequeue() -Force -ErrorAction Stop)){
                 $count++;Need ($count-le 70000 -and ($i.Attributes-band [IO.FileAttributes]::ReparsePoint)-eq 0)
-                if($i.PSIsContainer){$queue.Enqueue($i.FullName)}else{$bytes+=$i.Length;Need ($bytes-le 8000000000)}
+                if($i.PSIsContainer){$queue.Enqueue($i.FullName);$dirs.Add($i.FullName)}
+                else{$bytes+=$i.Length;Need ($bytes-le 8000000000);if($i.FullName-cne $marker.FullName){$files.Add($i.FullName)}}
               }
             }
-            $stage='REMOVE';Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop
+            $clock=[Diagnostics.Stopwatch]::StartNew()
+            function CheckOwnedMarker{
+              $v=Get-Item -LiteralPath (Join-Path $root 'fixture.marker') -Force -ErrorAction Stop
+              Need (!$v.PSIsContainer -and ($v.Attributes-band [IO.FileAttributes]::ReparsePoint)-eq 0 -and $v.Length-eq 32 -and [IO.File]::ReadAllText($v.FullName)-ceq $nonce)
+            }
+            function RemoveExact([string]$p,[bool]$directory,[bool]$requireMarker){
+              Need ($clock.Elapsed.TotalSeconds-lt 180 -and [IO.Path]::GetFullPath($p)-ceq $p -and ($p-ceq $root -or $p.StartsWith($root+'\',[StringComparison]::Ordinal)))
+              for($attempt=0;$attempt-lt 3;$attempt++){
+                if($requireMarker){CheckOwnedMarker}
+                $entry=Lookup $p
+                if($null-eq $entry){return}
+                Need ($entry.FullName-ceq $p -and $entry.PSIsContainer-eq $directory)
+                $cur=$entry
+                while($null-ne $cur){
+                  Need (($cur.Attributes-band [IO.FileAttributes]::ReparsePoint)-eq 0)
+                  $par=[IO.Directory]::GetParent($cur.FullName)
+                  if($null-eq $par){break}
+                  $cur=Get-Item -LiteralPath $par.FullName -Force -ErrorAction Stop
+                }
+                if($directory){Need (@(Get-ChildItem -LiteralPath $p -Force -ErrorAction Stop).Count-eq 0)}
+                $script:entryKind=if($directory){'DIRECTORY'}else{'FILE'}
+                $script:entryArea='OTHER'
+                if($p-ceq $root){$script:entryArea='ROOT'}
+                else{
+                  $area=([IO.Path]::GetRelativePath($root,$p)-split '\\',2)[0]
+                  if($area-ceq 'packages'){$script:entryArea='PACKAGE'}
+                  elseif($area-ceq 'bundle'){$script:entryArea='BUNDLE'}
+                  elseif(@('original-helper-project','helper-project','generator-project','candidate-project','review-tools')-ccontains $area){$script:entryArea='SOURCE'}
+                  elseif(@('helper-build','bridge-build','anchor-build','generator-bin','retained-helper','install-bin','Backups','staging')-ccontains $area){$script:entryArea='FIXTURE'}
+                  elseif($area.StartsWith('public-',[StringComparison]::Ordinal) -or @('build-profile','dotnet-home','temp','empty-providers','http-cache','plugins-cache','nuget-scratch')-ccontains $area){$script:entryArea='CACHE'}
+                  elseif($area-ceq 'fixture.marker'){$script:entryArea='MARKER'}
+                }
+                $script:entryReadOnly=if(($entry.Attributes-band [IO.FileAttributes]::ReadOnly)-ne 0){'YES'}else{'NO'}
+                try{
+                  Remove-Item -LiteralPath $p -Force -Confirm:$false -ErrorAction Stop
+                  Need ($null-eq (Lookup $p));return
+                }catch{
+                  $retry=$false;$ex=$_.Exception
+                  for($n=0;$null-ne $ex-and $n-lt 5;$n++){
+                    if($ex-is [IO.IOException] -or $ex-is [UnauthorizedAccessException]){$retry=$true;break}
+                    $ex=$ex.InnerException
+                  }
+                  if(!$retry -or $attempt-eq 2){throw}
+                  # No ACL or attribute mutation; only retry same exact owned name.
+                  Start-Sleep -Milliseconds (@(100,400,900)[$attempt])
+                  Need ($clock.Elapsed.TotalSeconds-lt 180)
+                }
+              }
+              throw 'QA_RETAINED_CLEANUP_HOLD'
+            }
+            $stage='REMOVE_FILE'
+            foreach($p in $files){RemoveExact $p $false $true}
+            $stage='REMOVE_DIRECTORY'
+            foreach($p in @($dirs|Sort-Object {$_.Length} -Descending)){RemoveExact $p $true $true}
+            $stage='REMOVE_MARKER';CheckOwnedMarker
+            Need (@(Get-ChildItem -LiteralPath $root -Force -ErrorAction Stop).Count-eq 1)
+            RemoveExact $marker.FullName $false $true
+            $stage='REMOVE_ROOT';RemoveExact $root $true $false
             $stage='ABSENCE';Need ($null-eq (Lookup $root))
             Write-Output 'QA_RETAINED_OWNED_CLEANUP_PASS'
           }catch{
@@ -1000,8 +1078,9 @@ jobs:
               if($t-is [System.Management.Automation.RuntimeException]){$kind='POWERSHELL'}
               $t=$t.InnerException
             }
-            if(@('SCOPE','OWNER','PHASE','TREE','REMOVE','ABSENCE')-cnotcontains $stage){$stage='OTHER'}
+            if(@('SCOPE','OWNER','PHASE','TREE','REMOVE_FILE','REMOVE_DIRECTORY','REMOVE_MARKER','REMOVE_ROOT','ABSENCE')-cnotcontains $stage){$stage='OTHER'}
             Write-Output ('QA_RETAINED_CLEANUP_STAGE_'+$stage)
             Write-Output ('QA_RETAINED_CLEANUP_EXCEPTION_'+$kind)
+            Write-Output ('QA_RETAINED_CLEANUP_ENTRY_'+$script:entryKind+'_'+$script:entryArea+'_READONLY_'+$script:entryReadOnly)
             Write-Output 'QA_RETAINED_CLEANUP_HOLD';exit 87
           }
