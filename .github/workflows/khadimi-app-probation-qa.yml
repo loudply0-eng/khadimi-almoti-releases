@@ -1,0 +1,208 @@
+# REVIEW ONLY. Exact private commit and independently verified QA environment must be bound before dispatch.
+name: Khadimi synthetic WPF probation qualification (no release)
+on:
+  workflow_dispatch:
+    inputs:
+      expected_reviewed_workflow_sha:
+        required: true
+        type: string
+      confirmation:
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: khadimi-native-observation-qa
+  cancel-in-progress: false
+env:
+  APPROVED_PRIVATE_SOURCE_COMMIT: ea3a79669c58a0e44841e6069df4a36844dac4e5
+  EXPECTED_WORKFLOW_SHA: ${{ inputs.expected_reviewed_workflow_sha }}
+  CONFIRM: ${{ inputs.confirmation }}
+  CTX_SHA: ${{ github.sha }}
+  CTX_WORKFLOW_SHA: ${{ github.workflow_sha }}
+  CTX_REPO: ${{ github.repository }}
+  CTX_REPO_ID: ${{ github.repository_id }}
+  CTX_OWNER_ID: ${{ github.repository_owner_id }}
+  CTX_ACTOR: ${{ github.actor }}
+  CTX_ACTOR_ID: ${{ github.actor_id }}
+  CTX_TRIGGER_ACTOR: ${{ github.triggering_actor }}
+  CTX_REF: ${{ github.ref }}
+  CTX_PROTECTED: ${{ github.ref_protected }}
+  CTX_ATTEMPT: ${{ github.run_attempt }}
+  CTX_EVENT: ${{ github.event_name }}
+  CTX_WORKFLOW_REF: ${{ github.workflow_ref }}
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+  DOTNET_NOLOGO: '1'
+jobs:
+  preflight:
+    name: Credential-free native toolchain preflight
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - name: Require exact reviewed scope and local SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:APPROVED_PRIVATE_SOURCE_COMMIT -cnotmatch '^[0-9a-f]{40}$' -or
+              $env:EXPECTED_WORKFLOW_SHA -cnotmatch '^[0-9a-f]{40}$' -or
+              $env:CTX_SHA -cne $env:EXPECTED_WORKFLOW_SHA -or $env:CTX_WORKFLOW_SHA -cne $env:EXPECTED_WORKFLOW_SHA -or
+              $env:CTX_REPO -cne 'loudply0-eng/khadimi-almoti-releases' -or $env:CTX_REPO_ID -cne '1468493536' -or
+              $env:CTX_OWNER_ID -cne '277810005' -or $env:CTX_ACTOR_ID -cne '277810005' -or
+              $env:CTX_ACTOR -cne 'loudply0-eng' -or $env:CTX_TRIGGER_ACTOR -cne 'loudply0-eng' -or
+              $env:CTX_REF -cne 'refs/heads/main' -or $env:CTX_PROTECTED -cne 'true' -or
+              $env:CTX_ATTEMPT -cne '1' -or $env:CTX_EVENT -cne 'workflow_dispatch' -or
+              $env:CTX_WORKFLOW_REF -cne 'loudply0-eng/khadimi-almoti-releases/.github/workflows/khadimi-app-probation-qa.yml@refs/heads/main' -or
+              $env:CONFIRM -cne 'WPF_PROBATION_SYNTHETIC_ONLY_NO_RELEASE' -or $env:RUNNER_DEBUG -eq '1') { throw 'QA_SCOPE_HOLD' }
+          $sdks = @(& dotnet --list-sdks | Where-Object { $_ -match '^10\.0\.405 \[' })
+          if ($LASTEXITCODE -ne 0 -or $sdks.Count -ne 1) { throw 'QA_SDK10_EXACT_HOLD' }
+          $desktop = @(& dotnet --list-runtimes | Where-Object { $_ -match '^Microsoft\.WindowsDesktop\.App 10\.0\.\d+ \[' })
+          if ($LASTEXITCODE -ne 0 -or $desktop.Count -lt 1) { throw 'QA_WINDOWS_DESKTOP_RUNTIME_HOLD' }
+          $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+          $drive=[System.IO.DriveInfo]::new([IO.Path]::GetPathRoot($local))
+          if ($drive.DriveType -ne 'Fixed' -or $drive.DriveFormat -cne 'NTFS') { throw 'QA_NTFS_HOLD' }
+          Write-Host 'CREDENTIAL_FREE_NATIVE_PREFLIGHT_PASS'
+  native:
+    name: Exact private source compile and isolated synthetic WPF probation tests
+    needs: preflight
+    if: ${{ needs.preflight.result == 'success' && github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == 1 }}
+    # This dedicated environment must exist with explicit owner reviewer, main-only and no bypass BEFORE dispatch.
+    # Do not use khadimi-original-signing or allow implicit environment creation.
+    environment: khadimi-native-observation-qa
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Materialize only the fixed private review source (existing read-only deploy key)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: loudply0-eng/khadimi-almoti
+          ref: ${{ env.APPROVED_PRIVATE_SOURCE_COMMIT }}
+          path: private-native-pin
+          ssh-key: ${{ secrets.KHADIMI_SOURCE_READ_KEY }}
+          persist-credentials: false
+          fetch-depth: 1
+          lfs: false
+          submodules: false
+          sparse-checkout: |
+            /App.xaml
+            /.qa/app-probation-20261227/fixture/UpdateProbationTypedSnapshot.cs
+            /.qa/app-probation-20261227/fixture/UpdateStartupRoute.cs
+            /.qa/app-probation-20261227/fixture/App.xaml.cs
+            /.qa/app-probation-20261227/fixture/ProbationFixture.csproj
+            /.qa/app-probation-20261227/fixture/Run-ProbationFixtureGuarded.ps1
+            /.qa/app-probation-20261227/original-models/OriginalModels.csproj
+            /.qa/app-probation-20261227/original-models/ChatModels.cs
+            /.qa/app-probation-20261227/fixture/ChatModels.cs
+          sparse-checkout-cone-mode: false
+      - name: Verify fixed source and compile/run standalone native fixtures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $workspace=[IO.Path]::GetFullPath($env:GITHUB_WORKSPACE)
+          $checkout=[IO.Path]::GetFullPath((Join-Path $workspace 'private-native-pin'))
+          $qaParent=[IO.Path]::GetFullPath($env:RUNNER_TEMP)
+          $qa=[IO.Path]::GetFullPath((Join-Path $qaParent ('KhadimiProbationQA-'+[guid]::NewGuid().ToString('N'))))
+          if ($checkout -cne [IO.Path]::Combine($workspace,'private-native-pin') -or
+              [IO.Path]::GetDirectoryName($qa) -cne $qaParent -or (Test-Path -LiteralPath $qa)) { throw 'QA_PATH_HOLD' }
+          function Run-Exact([string]$Exe,[string[]]$Arguments,[string]$Directory,[int]$TimeoutMs) {
+            $si=[Diagnostics.ProcessStartInfo]::new($Exe)
+            $si.WorkingDirectory=$Directory;$si.UseShellExecute=$false;$si.CreateNoWindow=$true
+            $si.RedirectStandardOutput=$true;$si.RedirectStandardError=$true
+            foreach($a in $Arguments){$si.ArgumentList.Add($a)}
+            $p=[Diagnostics.Process]::Start($si)
+            if($null -eq $p){throw 'QA_CHILD_START_HOLD'}
+            try{
+              $out=$p.StandardOutput.ReadToEndAsync();$err=$p.StandardError.ReadToEndAsync()
+              if(!$p.WaitForExit($TimeoutMs)){$p.Kill($true);$p.WaitForExit();throw 'QA_CHILD_TIMEOUT_HOLD'}
+              return @{Exit=$p.ExitCode;Out=$out.GetAwaiter().GetResult();Err=$err.GetAwaiter().GetResult()}
+            } finally {$p.Dispose()}
+          }
+          function Require-CompileResult($Result,[string]$Stage) {
+            if($Result.Exit -ne 0){
+              $codes=@([regex]::Matches(($Result.Out+$Result.Err),'\b(?:CS|MSB|NETSDK|NU)\d{4}\b') | ForEach-Object {$_.Value} | Sort-Object -Unique | Select-Object -First 20)
+              Write-Host ('QA_'+$Stage+'_STOP_CODES='+($codes -join ','))
+              throw 'QA_COMPILE_HOLD'
+            }
+            Write-Host ('QA_'+$Stage+'_PASS')
+          }
+          try {
+            $git=Run-Exact 'git.exe' @('rev-parse','HEAD') $checkout 10000
+            if($git.Exit -ne 0 -or $git.Out.Trim() -cne $env:APPROVED_PRIVATE_SOURCE_COMMIT){throw 'QA_SOURCE_COMMIT_HOLD'}
+            # Materialize exact fixed Git object bytes, never Windows working-tree text conversion.
+            $env:GIT_NO_LAZY_FETCH='1';$env:GIT_TERMINAL_PROMPT='0'
+            $null=New-Item -Path $qa -ItemType Directory
+            $null=New-Item -Path (Join-Path $qa 'fixture') -ItemType Directory
+            $null=New-Item -Path (Join-Path $qa 'original-models') -ItemType Directory
+            function Import-PinnedBlob([string]$SourcePath,[string]$ExpectedBlob,[int]$Size,[string]$ExpectedSha,[string]$DestinationName) {
+              if($SourcePath -cne 'App.xaml' -and $SourcePath -cnotmatch '^\.qa/app-probation-20261227/(?:fixture|original-models)/[A-Za-z0-9.-]+$'){throw 'QA_BLOB_SCOPE_HOLD'}
+              if($ExpectedBlob -cnotmatch '^[0-9a-f]{40}$' -or $ExpectedSha -cnotmatch '^[0-9a-f]{64}$' -or $Size -lt 1 -or $Size -gt 32768 -or
+                 $DestinationName -cnotin @('fixture/App.xaml','fixture/App.xaml.cs','fixture/UpdateProbationTypedSnapshot.cs','fixture/UpdateStartupRoute.cs','fixture/ProbationFixture.csproj','fixture/Run-ProbationFixtureGuarded.ps1','fixture/ChatModels.cs','original-models/OriginalModels.csproj','original-models/ChatModels.cs')){throw 'QA_BLOB_SCOPE_HOLD'}
+              $pin=Run-Exact 'git.exe' @('rev-parse','--verify',($env:APPROVED_PRIVATE_SOURCE_COMMIT+':'+$SourcePath)) $checkout 10000
+              if($pin.Exit-ne 0 -or $pin.Out.Trim() -cne $ExpectedBlob){throw 'QA_BLOB_OID_HOLD'}
+              $kind=Run-Exact 'git.exe' @('cat-file','-t',$ExpectedBlob) $checkout 10000
+              $length=Run-Exact 'git.exe' @('cat-file','-s',$ExpectedBlob) $checkout 10000
+              if($kind.Exit-ne 0 -or $kind.Out.Trim() -cne 'blob' -or $length.Exit-ne 0 -or $length.Out.Trim() -cne [string]$Size){throw 'QA_BLOB_TYPE_SIZE_HOLD'}
+              $si=[Diagnostics.ProcessStartInfo]::new('git.exe')
+              $si.WorkingDirectory=$checkout;$si.UseShellExecute=$false;$si.CreateNoWindow=$true
+              $si.RedirectStandardOutput=$true;$si.RedirectStandardError=$true
+              foreach($a in @('cat-file','blob',$ExpectedBlob)){$si.ArgumentList.Add($a)}
+              $proc=[Diagnostics.Process]::Start($si)
+              if($null -eq $proc){throw 'QA_BLOB_START_HOLD'}
+              $cancel=[Threading.CancellationTokenSource]::new(10000)
+              try {
+                $stderr=$proc.StandardError.ReadToEndAsync();$stream=$proc.StandardOutput.BaseStream
+                [byte[]]$buf=[byte[]]::new($Size+1);$count=0
+                while($count -lt $buf.Length){
+                  $n=$stream.ReadAsync($buf,$count,($buf.Length-$count),$cancel.Token).GetAwaiter().GetResult()
+                  if($n -eq 0){break};$count+=$n
+                }
+                if($count -ne $Size -or !$proc.WaitForExit(10000) -or $proc.ExitCode -ne 0 -or $stderr.GetAwaiter().GetResult().Length -ne 0){throw 'QA_BLOB_STREAM_HOLD'}
+                [byte[]]$raw=$buf[0..($Size-1)]
+                if([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($raw)).ToLowerInvariant() -cne $ExpectedSha){throw 'QA_BLOB_SHA_HOLD'}
+              } finally {
+                if(!$proc.HasExited){$proc.Kill($true);$proc.WaitForExit()};$proc.Dispose();$cancel.Dispose()
+              }
+              $destination=[IO.Path]::GetFullPath((Join-Path $qa $DestinationName))
+              $allowedParents=@((Join-Path $qa 'fixture'),(Join-Path $qa 'original-models'))
+              if([IO.Path]::GetDirectoryName($destination) -cnotin $allowedParents -or (Test-Path -LiteralPath $destination)){throw 'QA_COPY_SCOPE_HOLD'}
+              [IO.File]::WriteAllBytes($destination,$raw)
+              if((Get-Item -LiteralPath $destination).Length -ne $Size -or (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedSha){throw 'QA_COPY_HOLD'}
+            }
+            Import-PinnedBlob 'App.xaml' '2257bca2b2965e35da7681969a0b8e380856fb22' 11283 '5c79aa64719af1f52c607111b1d1366f041f449a5e342c139536a4942f138130' 'fixture/App.xaml'
+            Import-PinnedBlob '.qa/app-probation-20261227/fixture/UpdateProbationTypedSnapshot.cs' '3df4884ad5de122b43452d2e86e75e7861f91094' 8768 '0289d15e5b01e350bf0410dbaa7ca90b6c6b29a64e25b56a8eafda78e3d05062' 'fixture/UpdateProbationTypedSnapshot.cs'
+            Import-PinnedBlob '.qa/app-probation-20261227/fixture/UpdateStartupRoute.cs' 'b5a1cde5985d6cac9ac824dfb6338811ead63ebb' 450 'c473e92261ff3e242d37eb9ec9eef3b1174095393c54a37df92babb186154294' 'fixture/UpdateStartupRoute.cs'
+            Import-PinnedBlob '.qa/app-probation-20261227/fixture/App.xaml.cs' 'ec233b19f245b1296743039675fa7689d1dc2c84' 15936 'ab6f7571dadc184526064cdd4f24c5c0952ab25c51a6910dab6e588eea196afb' 'fixture/App.xaml.cs'
+            Import-PinnedBlob '.qa/app-probation-20261227/fixture/ProbationFixture.csproj' 'c7bcc4339fbb1cad943cf68e841bed49414ca6ce' 615 '29aca66eb2423aaee95b88b4769977a4d2b8c28cf9364a23c049cf18d07849e5' 'fixture/ProbationFixture.csproj'
+            Import-PinnedBlob '.qa/app-probation-20261227/fixture/Run-ProbationFixtureGuarded.ps1' '541fd1e6074b13bf040ec42553b45dd3a7c52859' 3802 'd04d89bd626a39fefdc5612850a3b4ebe1ed5e7b397aa07fdeb835119023f79c' 'fixture/Run-ProbationFixtureGuarded.ps1'
+            Import-PinnedBlob '.qa/app-probation-20261227/original-models/OriginalModels.csproj' '5ffa875d5d70a4a1305d960a688a56456b2dba35' 388 '5549f8baf2443ee6c2cb63adf69cab5eef995929f8b59febeaaf8faddc19f97a' 'original-models/OriginalModels.csproj'
+            Import-PinnedBlob '.qa/app-probation-20261227/original-models/ChatModels.cs' '69aa0566480b860aa39942f8c0e3acfcee47f1f7' 4575 '1da24bee6f0dc6df84c26b4e479c35696d4ae5dd5de1383dbe2721491931eeb6' 'original-models/ChatModels.cs'
+            Import-PinnedBlob '.qa/app-probation-20261227/fixture/ChatModels.cs' 'c8664e044aa14d36a57f0c9ec0b0107677effe5d' 4879 'ba359efb0338f421ccf0b85d020a723db96eaef365431741402da8a1f2195706' 'fixture/ChatModels.cs'
+            Write-Host 'QA_EXACT_NINE_GIT_BLOBS_PASS'
+            $sdkResult=Run-Exact 'dotnet.exe' @('--list-sdks') $qa 10000
+            if($sdkResult.Exit -ne 0 -or @($sdkResult.Out -split '\r?\n' | Where-Object {$_ -match '^10\.0\.405 \['}).Count -ne 1){throw 'QA_SDK_HOLD'}
+            [IO.File]::WriteAllText((Join-Path $qa 'global.json'),'{"sdk":{"version":"10.0.405","rollForward":"disable"}}')
+            [IO.File]::WriteAllText((Join-Path $qa 'NuGet.Config'),'<configuration><packageSources><clear/></packageSources></configuration>')
+            $env:NUGET_PACKAGES=Join-Path $qa 'nuget-local';$env:NUGET_XMLDOC_MODE='skip'
+            $env:DOTNET_CLI_HOME=Join-Path $qa 'dotnet-local'
+            $restore=Run-Exact 'dotnet.exe' @('restore','fixture/ProbationFixture.csproj','--configfile','NuGet.Config','--verbosity','quiet','-p:NuGetAudit=false') $qa 180000
+            Require-CompileResult $restore 'RESTORE'
+            $build=Run-Exact 'dotnet.exe' @('build','fixture/ProbationFixture.csproj','-c','Release','--no-restore','--verbosity','quiet','-warnaserror') $qa 180000
+            Require-CompileResult $build 'COMPILE'
+            $guard=Join-Path $qa 'fixture/Run-ProbationFixtureGuarded.ps1'
+            if((Get-FileHash -LiteralPath $guard -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'd04d89bd626a39fefdc5612850a3b4ebe1ed5e7b397aa07fdeb835119023f79c'){throw 'QA_GUARD_HOLD'}
+            # Exact guarded apphost only, never actual app. Controller has its own 60s timeout;
+            # outer timeout and job deadline are separate guards, not a hard OS wall-clock guarantee.
+            $test=Run-Exact 'pwsh.exe' @('-NoLogo','-NoProfile','-NonInteractive','-File',$guard,'-QaRoot',$qa) $qa 90000
+            $expected=@('PASS_ALTERNATE_STARTUP_HELD','PASS_LEGACY_SETTINGS_EMPTY_CONVERSATIONS_TYPED_ONLY','PASS_ORIGINAL_SERIALIZER_POPULATED_TYPED_ONLY','PASS_CANDIDATE_TYPED_WITH_ATTACHMENT_NO_OPEN','PASS_MISSING_SETTING_HOLD','PASS_OMITTED_LEGACY_FIELDS_HOLD','PASS_WRONG_SETTING_TYPE_HOLD','PASS_NULL_SNAPSHOTS_HOLD','PASS_UNKNOWN_FIELD_HOLD','PASS_CASE_DUPLICATE_HOLD','PASS_AUTO_INSTALL_PREF_HOLD','PASS_MISSING_ATTACHMENT_FIELD_HOLD','PASS_UNKNOWN_ROLE_HOLD','PASS_INVALID_TYPED_DATE_HOLD','PASS_DUPLICATE_CONVERSATION_ID_HOLD','PASS_ORIGINAL_NUMERIC_BOUNDARIES_ACCEPTED','PASS_ORIGINAL_NUMERIC_OUT_OF_RANGE_HOLD','PASS_ORIGINAL_ENUM_URI_MODEL_CONTRACT','PASS_ORIGINAL_PRICE_CAP_PAIR_PRECISION_CONTRACT','PASS_ORIGINAL_VOICE_PROFILE_RULE_NO_ACCESS','PASS_WRONG_HASH_SIZE_HOLD','PASS_WRITABLE_OR_ALIASED_STREAM_HOLD','PASS_SECOND_READ_HASH_CHANGE_HOLD','PASS_ORIGINAL_THEME_RESOURCES_LOADED','PASS_NONINTERACTIVE_RENDER_ONLY','SYNTHETIC_PROBATION_RESOURCE_DATA_PASS=25','NO_REAL_APP_READINESS_NO_RECOVERY_AUTHORITY_NO_PRODUCTION_COMMIT','EXTERNAL_PROCESS_TIMEOUT_GUARD_PASS')
+            $lines=@($test.Out -split '\r?\n' | Where-Object {$_})
+            if($test.Exit-ne 0 -or $test.Err -or $lines.Count-ne $expected.Count){throw 'QA_PROBATION_NATIVE_HOLD'}
+            for($i=0;$i -lt $expected.Count;$i++){if($lines[$i] -cne $expected[$i]){throw 'QA_PROBATION_MARKERS_HOLD'}}
+            foreach($line in $expected){Write-Host $line}
+            Write-Host 'WPF_SYNTHETIC_ONLY_SDK=10.0.405'
+            Write-Host 'HUNG_CHILD_NEGATIVE_NOT_TESTED'
+            Write-Host 'NO_RELEASE_NO_SIGN_NO_ARTIFACT'
+          } finally {
+            # Fresh disposable runner paths only. Never remove any user or shared path.
+            if([IO.Path]::GetDirectoryName($qa) -ceq $qaParent -and [IO.Path]::GetFileName($qa) -cmatch '^KhadimiProbationQA-[0-9a-f]{32}$' -and (Test-Path -LiteralPath $qa)) {
+              Remove-Item -LiteralPath $qa -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
