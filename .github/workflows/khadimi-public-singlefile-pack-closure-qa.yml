@@ -433,13 +433,22 @@ jobs:
               need(bool(plans),"PACK_NO_DOWNLOAD_CLOSURE_UNQUALIFIED_HOLD")
               need(len(plans)<=8,"PACK_COUNT_HOLD")
               return plans,roles
+          def verify_package_folder(folders, expected, native_separator):
+              # NuGet writes RepositoryRoot as-is; an optional single native
+              # trailing separator is equivalent. Never accept fallback roots,
+              # path aliases, traversal, or malformed folder metadata.
+              need(type(folders) is dict and len(folders)==1,"ASSETS_PACKAGE_FOLDER_COUNT_HOLD")
+              actual,metadata=next(iter(folders.items()))
+              need(type(actual) is str and type(metadata) is dict and not metadata,"ASSETS_PACKAGE_FOLDER_SCHEMA_HOLD")
+              need(actual in (expected,expected+native_separator),"ASSETS_PACKAGE_FOLDER_HOLD")
+
           def validate(root,verify):
               root=pathlib.Path(root);exact_path(root,"PACKAGE_PATH_HOLD")
               packages=root.parent/"packages";exact_path(packages,"PACKAGE_PATH_HOLD")
               raw=bounded_file(root/"packages.lock.json",65536,"LOCK_SIZE_HOLD")
               asset_raw=bounded_file(root/"obj/project.assets.json",2_000_000,"ASSETS_SIZE_HOLD")
               assets=decode(asset_raw);plans,roles=planned_graph(decode(raw),assets)
-              need(set(assets.get("packageFolders",{}))=={str(packages)+os.sep},"ASSETS_PACKAGE_FOLDER_HOLD")
+              verify_package_folder(assets.get("packageFolders"), str(packages), os.sep)
               restore=assets["project"].get("restore",{});need(type(restore) is dict and set(restore.get("sources",{}))=={OFFICIAL},"ASSETS_SOURCE_HOLD")
               expected={str(packages/k/VERSION/(k+"."+VERSION+".nupkg")) for k in plans}
               need({str(p) for p in packages.glob("*/*/*.nupkg")}==expected,"LOCK_PACKAGE_SET_HOLD")
