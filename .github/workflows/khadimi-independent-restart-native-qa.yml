@@ -1,0 +1,1012 @@
+name: Khadimi independent synthetic restart recovery (no release)
+on:
+  workflow_dispatch:
+    inputs:
+      expected_reviewed_sha:
+        required: true
+        type: string
+      confirmation:
+        required: true
+        type: choice
+        options:
+          - SYNTHETIC_INDEPENDENT_RESTART_ONLY_NO_RELEASE
+permissions: {}
+concurrency:
+  group: khadimi-native-observation-qa
+  cancel-in-progress: false
+jobs:
+  restart-fixture:
+    if: github.repository_id == '1468493536' && github.actor_id == '277810005' && github.actor == 'loudply0-eng' && github.repository_owner_id == '277810005' && github.triggering_actor == github.actor && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == 1 && github.sha == inputs.expected_reviewed_sha && github.workflow_sha == github.sha && inputs.confirmation == 'SYNTHETIC_INDEPENDENT_RESTART_ONLY_NO_RELEASE'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    environment: khadimi-native-observation-qa
+    env:
+      QA_SOURCE_COMMIT: "e1c491f8ad8a8a40df8f7255e563e917b751ace9"
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Restore only the fixed public dependency set
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_DEBUG -eq '1' -or $env:QA_SOURCE_COMMIT -cnotmatch '^[0-9a-f]{40}$' -or $env:QA_SOURCE_COMMIT -ceq ('0'*40)) { throw 'QA_SCOPE_HOLD' }
+          $ProgressPreference = 'SilentlyContinue'
+          $env:DOTNET_NOLOGO = '1'
+          $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+          $env:DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE = 'true'
+          $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
+          $env:MSBUILDNOINPROCNODE = '1'
+          $env:MSBUILDDISABLENODEREUSE = '1'
+          $sdk = Join-Path $env:ProgramFiles 'dotnet\dotnet.exe'
+          if (-not (Test-Path -LiteralPath $sdk -PathType Leaf)) { throw 'SDK_NOT_FOUND' }
+          $root = Join-Path $env:RUNNER_TEMP ('KhadimiRealViewQA-' + [Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $packageReady=$false
+          try {
+            $project = Join-Path $root "project"
+            New-Item -ItemType Directory -Path $project | Out-Null
+            Push-Location $project
+            @'
+          {"sdk":{"version":"10.0.405","rollForward":"disable","allowPrerelease":false}}
+          '@ | Set-Content -LiteralPath global.json -Encoding utf8NoBOM
+            if ((& $sdk --version) -cne '10.0.405' -or $LASTEXITCODE -ne 0) { throw 'SDK_PIN_REFUSED' }
+            @'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <OutputType>WinExe</OutputType>
+              <TargetFramework>net10.0-windows</TargetFramework>
+              <UseWPF>true</UseWPF>
+              <Nullable>enable</Nullable>
+              <ImplicitUsings>disable</ImplicitUsings>
+              <AssemblyName>KhadimiRealViewInertFixture</AssemblyName>
+              <RootNamespace>KhadimiNext</RootNamespace>
+              <ApplicationIcon>Assets\Khadimi.ico</ApplicationIcon>
+              <SelfContained>false</SelfContained>
+              <PublishSingleFile>false</PublishSingleFile>
+              <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+              <NuGetAudit>true</NuGetAudit>
+              <NuGetAuditMode>all</NuGetAuditMode>
+              <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+              <NuGetAuditLevel>low</NuGetAuditLevel>
+              <WarningsAsErrors>NU1900;NU1901;NU1902;NU1903;NU1904;NU1905</WarningsAsErrors>
+            </PropertyGroup>
+            <ItemGroup>
+              <EmbeddedResource Include="src/Resources/UpdatePublisherPublicKey.pem" LogicalName="KhadimiNext.UpdatePublisherPublicKey.pem" />
+              <PackageReference Include="NAudio" Version="2.2.1" />
+              <PackageReference Include="System.Speech" Version="10.0.14" />
+              <PackageReference Include="PdfPig" Version="0.1.16" />
+              <PackageReference Include="ClosedXML" Version="0.105.1" />
+            </ItemGroup>
+          </Project>
+          '@ | Set-Content -LiteralPath Fixture.csproj -Encoding utf8NoBOM
+            @'
+          <?xml version="1.0" encoding="utf-8"?>
+          <configuration>
+            <packageSources><clear/><add key="nuget.org" value="https://api.nuget.org/v3/index.json" protocolVersion="3"/></packageSources>
+            <packageSourceMapping><clear/><packageSource key="nuget.org"><package pattern="*"/></packageSource></packageSourceMapping>
+            <auditSources><clear/><add key="nuget.org" value="https://api.nuget.org/v3/index.json" protocolVersion="3"/></auditSources>
+            <fallbackPackageFolders><clear/></fallbackPackageFolders>
+            <disabledPackageSources><clear/></disabledPackageSources>
+          </configuration>
+          '@ | Set-Content -LiteralPath NuGet.Config -Encoding utf8NoBOM
+            $env:NUGET_PACKAGES = Join-Path $root 'packages'
+            $env:NUGET_HTTP_CACHE_PATH = Join-Path $root 'http-cache'
+            $env:NUGET_PLUGINS_CACHE_PATH = Join-Path $root 'plugins-cache'
+            $env:NUGET_SCRATCH = Join-Path $root 'scratch'
+            # No inherited plugin/provider/profile or fallback discovery.
+            $python = 'C:\hostedtoolcache\windows\Python\3.12.10\x64\python.exe'
+            $pythonItem = Get-Item -LiteralPath $python -ErrorAction Stop
+            if ($pythonItem.PSIsContainer -or ($pythonItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or $pythonItem.FullName -cne $python) { throw 'PYTHON_PATH_HOLD' }
+            for ($dirItem = $pythonItem.Directory; $null -ne $dirItem; $dirItem = $dirItem.Parent) {
+              if (($dirItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'PYTHON_PATH_REPARSE_HOLD' }
+            }
+            $pythonVersion = & $python -I --version 2>&1
+            if ($LASTEXITCODE -ne 0 -or @($pythonVersion).Count -ne 1 -or [string]$pythonVersion -cne 'Python 3.12.10') { throw 'PYTHON_VERSION_HOLD' }
+            $pathDirs = @((Split-Path -Parent $sdk), (Split-Path -Parent $python), (Join-Path $env:SystemRoot 'System32'), $env:SystemRoot) | Select-Object -Unique
+            $pluginRoots = @()
+            if ($env:USERPROFILE) { $pluginRoots += (Join-Path $env:USERPROFILE '.nuget\plugins') }
+            if ($env:LOCALAPPDATA) { $pluginRoots += (Join-Path $env:LOCALAPPDATA 'NuGet\CredentialProviders') }
+            foreach ($pluginRoot in $pluginRoots) {
+              if ((Test-Path -LiteralPath $pluginRoot) -and @(Get-ChildItem -LiteralPath $pluginRoot -Force -ErrorAction Stop).Count -gt 0) { throw 'INHERITED_PLUGIN_DISCOVERY_HOLD' }
+            }
+            foreach ($dir in $pathDirs) {
+              if (@(Get-ChildItem -LiteralPath $dir -Filter 'nuget-plugin-*' -Force -ErrorAction Stop).Count -gt 0) { throw 'PATH_PLUGIN_DISCOVERY_HOLD' }
+            }
+            $env:PATH = $pathDirs -join ';'
+            foreach ($name in @('NUGET_PLUGIN_PATHS','NUGET_NETCORE_PLUGIN_PATHS','NUGET_NETFX_PLUGIN_PATHS','NUGET_CREDENTIALPROVIDERS_PATH')) {
+              [Environment]::SetEnvironmentVariable($name, $null, 'Process')
+            }
+            $env:DOTNET_CLI_HOME = Join-Path $root 'dotnet-home'
+            $env:USERPROFILE = Join-Path $root 'profile'
+            $env:HOME = $env:USERPROFILE
+            $env:APPDATA = Join-Path $env:USERPROFILE 'AppData\Roaming'
+            $env:LOCALAPPDATA = Join-Path $env:USERPROFILE 'AppData\Local'
+            $env:NUGET_CREDENTIALPROVIDERS_PATH = Join-Path $root 'empty'
+            foreach ($dir in @($env:DOTNET_CLI_HOME,$env:APPDATA,$env:LOCALAPPDATA,$env:NUGET_CREDENTIALPROVIDERS_PATH)) {
+              New-Item -ItemType Directory -Path $dir | Out-Null
+            }
+            $env:RestoreAdditionalProjectSources = ''
+            $env:RestoreFallbackFolders = ''
+            # Remove inherited GitHub service credentials from this step's child environment.
+            # Do not log credential names or values. Nothing is changed on the runner service itself.
+            foreach ($item in (Get-ChildItem Env:)) {
+              if ($item.Name -match 'TOKEN|SECRET|PASSWORD|PRIVATE_KEY|CREDENTIAL|API_KEY|AUTHORIZATION' -and $item.Name -ne 'NUGET_CREDENTIALPROVIDERS_PATH') {
+                [Environment]::SetEnvironmentVariable($item.Name, $null, 'Process')
+              }
+            }
+            [IO.File]::WriteAllBytes((Join-Path $project 'packages.lock.json'),[Convert]::FromBase64String('ew0KICAidmVyc2lvbiI6IDEsDQogICJkZXBlbmRlbmNpZXMiOiB7DQogICAgIm5ldDEwLjAtd2luZG93czcuMCI6IHsNCiAgICAgICJDbG9zZWRYTUwiOiB7DQogICAgICAgICJ0eXBlIjogIkRpcmVjdCIsDQogICAgICAgICJyZXF1ZXN0ZWQiOiAiWzAuMTA1LjEsICkiLA0KICAgICAgICAicmVzb2x2ZWQiOiAiMC4xMDUuMSIsDQogICAgICAgICJjb250ZW50SGFzaCI6ICJYMXJ1SVA5aDJGQkVLN2ptTzBwZXEzczYvWnF0NXZlNWE5ZjlrbjZXVWpkc1VXdkdiUWxxeHVHTHo4MjJ4dUZMbG1uU2VBZldGVEdlWC90WmxtQXQrZz09IiwNCiAgICAgICAgImRlcGVuZGVuY2llcyI6IHsNCiAgICAgICAgICAiQ2xvc2VkWE1MLlBhcnNlciI6ICIyLjAuMCIsDQogICAgICAgICAgIkRvY3VtZW50Rm9ybWF0Lk9wZW5YbWwiOiAiWzMuMS4xLCA0LjAuMCkiLA0KICAgICAgICAgICJFeGNlbE51bWJlckZvcm1hdCI6ICIxLjEuMCIsDQogICAgICAgICAgIlJCdXNoLlNpZ25lZCI6ICI0LjAuMCIsDQogICAgICAgICAgIlNpeExhYm9ycy5Gb250cyI6ICJbMS4wLjAsIDMuMC4wKSINCiAgICAgICAgfQ0KICAgICAgfSwNCiAgICAgICJOQXVkaW8iOiB7DQogICAgICAgICJ0eXBlIjogIkRpcmVjdCIsDQogICAgICAgICJyZXF1ZXN0ZWQiOiAiWzIuMi4xLCApIiwNCiAgICAgICAgInJlc29sdmVkIjogIjIuMi4xIiwNCiAgICAgICAgImNvbnRlbnRIYXNoIjogImMwRHp3aXl5a2xNMFRQMzlZN1JPYndPM1FrV2VjZ002SDYwaWtpRW5zVi9hRUFKUGJqNU1GQ0xhRDhCU2ZLdVplMEhHdWg5R1JHV1dsSm1TeERjOU1BPT0iLA0KICAgICAgICAiZGVwZW5kZW5jaWVzIjogew0KICAgICAgICAgICJOQXVkaW8uQXNpbyI6ICIyLjIuMSIsDQogICAgICAgICAgIk5BdWRpby5Db3JlIjogIjIuMi4xIiwNCiAgICAgICAgICAiTkF1ZGlvLk1pZGkiOiAiMi4yLjEiLA0KICAgICAgICAgICJOQXVkaW8uV2FzYXBpIjogIjIuMi4xIiwNCiAgICAgICAgICAiTkF1ZGlvLldpbkZvcm1zIjogIjIuMi4xIiwNCiAgICAgICAgICAiTkF1ZGlvLldpbk1NIjogIjIuMi4xIg0KICAgICAgICB9DQogICAgICB9LA0KICAgICAgIlBkZlBpZyI6IHsNCiAgICAgICAgInR5cGUiOiAiRGlyZWN0IiwNCiAgICAgICAgInJlcXVlc3RlZCI6ICJbMC4xLjE2LCApIiwNCiAgICAgICAgInJlc29sdmVkIjogIjAuMS4xNiIsDQogICAgICAgICJjb250ZW50SGFzaCI6ICJxUWNic05NWVZZK0s1RUxwdGF4MlM4dGhOTWswK3JTUXEzSC9LZFlqM0xMY2tvOHlUQ3o4eTVLSXZzS3hJeUF1VE4wWllObmZzWmtNKzBFdnhUd0hWQT09Ig0KICAgICAgfSwNCiAgICAgICJTeXN0ZW0uU3BlZWNoIjogew0KICAgICAgICAidHlwZSI6ICJEaXJlY3QiLA0KICAgICAgICAicmVxdWVzdGVkIjogIlsxMC4wLjE0LCApIiwNCiAgICAgICAgInJlc29sdmVkIjogIjEwLjAuMTQiLA0KICAgICAgICAiY29udGVudEhhc2giOiAiMjVocEl1Rmp1UmZHRXdMa3l2WnRGZ01ZR2FYSWd5U3QxVlpQdko1S05pSUtvVEtQeU1VL0FacUVxOTEydm5CV2x5b2tmZmE2ODlPNmhkdWg4cFU3b1E9PSINCiAgICAgIH0sDQogICAgICAiQ2xvc2VkWE1MLlBhcnNlciI6IHsNCiAgICAgICAgInR5cGUiOiAiVHJhbnNpdGl2ZSIsDQogICAgICAgICJyZXNvbHZlZCI6ICIyLjAuMCIsDQogICAgICAgICJjb250ZW50SGFzaCI6ICJuZ1RxallyZURZTnl0RzFXNWQzZXdIc3cwdWttbXJnVjdFS25TNC80MHJYb1laR3QwN2pyQnZvK04rR3hUNDlyY2FnZVVNVWlwclYwallUNG53VkJIUT09Ig0KICAgICAgfSwNCiAgICAgICJEb2N1bWVudEZvcm1hdC5PcGVuWG1sIjogew0KICAgICAgICAidHlwZSI6ICJUcmFuc2l0aXZlIiwNCiAgICAgICAgInJlc29sdmVkIjogIjMuMS4xIiwNCiAgICAgICAgImNvbnRlbnRIYXNoIjogIjJ6OVFCemVUTE5OS1dNOVNhT1NETWVnZlFrLzdoRHVFbE9zbUY3N3BLWk1rRlJQL0dIQS9XLzR5T0FRRDlrbjE1Ti9Gc0Z4SG4zUVZZa2F0dVpnaGlBPT0iLA0KICAgICAgICAiZGVwZW5kZW5jaWVzIjogew0KICAgICAgICAgICJEb2N1bWVudEZvcm1hdC5PcGVuWG1sLkZyYW1ld29yayI6ICIzLjEuMSINCiAgICAgICAgfQ0KICAgICAgfSwNCiAgICAgICJEb2N1bWVudEZvcm1hdC5PcGVuWG1sLkZyYW1ld29yayI6IHsNCiAgICAgICAgInR5cGUiOiAiVHJhbnNpdGl2ZSIsDQogICAgICAgICJyZXNvbHZlZCI6ICIzLjEuMSIsDQogICAgICAgICJjb250ZW50SGFzaCI6ICI2QVBFcC9FbFpWNThTLzR2OG1mNEtlM09ORURPUnM2NE1xZEQ2NFo3d1dwY0hBTkI5b292UXNHSXd0cWpuS2lodWxPajdUMGE2SXhISUhPZk1xS09uZz09Ig0KICAgICAgfSwNCiAgICAgICJFeGNlbE51bWJlckZvcm1hdCI6IHsNCiAgICAgICAgInR5cGUiOiAiVHJhbnNpdGl2ZSIsDQogICAgICAgICJyZXNvbHZlZCI6ICIxLjEuMCIsDQogICAgICAgICJjb250ZW50SGFzaCI6ICJSM0JWSFBzOU8rUmtFeGJaWVRHVDArOUhMYmk4WnJOaWoxWXppeXc2em5kM0o3UDN1b0lSMDd1d1RMR09vZ3R6MXA2KzBzbmE2NmVCb1h1N3RCaVZRQT09Ig0KICAgICAgfSwNCiAgICAgICJOQXVkaW8uQXNpbyI6IHsNCiAgICAgICAgInR5cGUiOiAiVHJhbnNpdGl2ZSIsDQogICAgICAgICJyZXNvbHZlZCI6ICIyLjIuMSIsDQogICAgICAgICJjb250ZW50SGFzaCI6ICJoUWdseU9UNWlUM1h1R3BCUDhaRzArYW9xd1JmaWRIalROZWhwb1d3WDBnNktKRWd0SDJWYXFNMm51SjJtaGVLWmEvSUJxQjRZUVRaVnZySWFwemZPQT09IiwNCiAgICAgICAgImRlcGVuZGVuY2llcyI6IHsNCiAgICAgICAgICAiTkF1ZGlvLkNvcmUiOiAiMi4yLjEiDQogICAgICAgIH0NCiAgICAgIH0sDQogICAgICAiTkF1ZGlvLkNvcmUiOiB7DQogICAgICAgICJ0eXBlIjogIlRyYW5zaXRpdmUiLA0KICAgICAgICAicmVzb2x2ZWQiOiAiMi4yLjEiLA0KICAgICAgICAiY29udGVudEhhc2giOiAiR2drZFA2Sy83RnFYRm83dUh2b3FHWlRKdlc0ejhnMklmZmhPTzRKSGFMektDZERPVUV6Vkt0dmVvWmtDdVVYOGVWMkhBSU5xaTdWRnFsRm5kcm56L2c9PSINCiAgICAgIH0sDQogICAgICAiTkF1ZGlvLk1pZGkiOiB7DQogICAgICAgICJ0eXBlIjogIlRyYW5zaXRpdmUiLA0KICAgICAgICAicmVzb2x2ZWQiOiAiMi4yLjEiLA0KICAgICAgICAiY29udGVudEhhc2giOiAiNnIyM3lsR281YWVQMDJXRlhzUHF1ejBUMGhGSld5aCs3dCsrdHoxOXRjM0tyMzhOSG0rWjlqK0ZpQXYreGtIOHRacVhKcXVzOVE4cDZ1N2JpZElnYnc9PSIsDQogICAgICAgICJkZXBlbmRlbmNpZXMiOiB7DQogICAgICAgICAgIk5BdWRpby5Db3JlIjogIjIuMi4xIg0KICAgICAgICB9DQogICAgICB9LA0KICAgICAgIk5BdWRpby5XYXNhcGkiOiB7DQogICAgICAgICJ0eXBlIjogIlRyYW5zaXRpdmUiLA0KICAgICAgICAicmVzb2x2ZWQiOiAiMi4yLjEiLA0KICAgICAgICAiY29udGVudEhhc2giOiAibEZmWG9xYWNaWmUwV3FOQ2hKZ0dZSStYVi9uLzYxTHpQSFQzQzFDSnA0a2hveGVvMnN6aXlYNXd6TllXZUNNTmJzV3hGdlQzYjNpWGVZMVVZakJoWnc9PSIsDQogICAgICAgICJkZXBlbmRlbmNpZXMiOiB7DQogICAgICAgICAgIk5BdWRpby5Db3JlIjogIjIuMi4xIg0KICAgICAgICB9DQogICAgICB9LA0KICAgICAgIk5BdWRpby5XaW5Gb3JtcyI6IHsNCiAgICAgICAgInR5cGUiOiAiVHJhbnNpdGl2ZSIsDQogICAgICAgICJyZXNvbHZlZCI6ICIyLjIuMSIsDQogICAgICAgICJjb250ZW50SGFzaCI6ICJEbERrZXdZMW15WTBBKzNOcllSSkQrTVpoWlYweXkxbU5GNmRja0IyN0lROVhDcy9NeTVJcDhCWmNvU0hPc2FQU2UyR0Fqdm9hRG5rNk45dzh4VHY3dz09IiwNCiAgICAgICAgImRlcGVuZGVuY2llcyI6IHsNCiAgICAgICAgICAiTkF1ZGlvLldpbk1NIjogIjIuMi4xIg0KICAgICAgICB9DQogICAgICB9LA0KICAgICAgIk5BdWRpby5XaW5NTSI6IHsNCiAgICAgICAgInR5cGUiOiAiVHJhbnNpdGl2ZSIsDQogICAgICAgICJyZXNvbHZlZCI6ICIyLjIuMSIsDQogICAgICAgICJjb250ZW50SGFzaCI6ICJ4RkhSRndINHg2YXEzSXhSYmV3dk8zM3VnSlJ2WkZFT2ZPNjJpN3VRSlJVTlcyY251NkJlQlRIVVMwSkQ1S0J1Y1piSFphWXF4UUc4ZHdaNDdlelF1UT09IiwNCiAgICAgICAgImRlcGVuZGVuY2llcyI6IHsNCiAgICAgICAgICAiTkF1ZGlvLkNvcmUiOiAiMi4yLjEiDQogICAgICAgIH0NCiAgICAgIH0sDQogICAgICAiUkJ1c2guU2lnbmVkIjogew0KICAgICAgICAidHlwZSI6ICJUcmFuc2l0aXZlIiwNCiAgICAgICAgInJlc29sdmVkIjogIjQuMC4wIiwNCiAgICAgICAgImNvbnRlbnRIYXNoIjogImFQNUtReEw1Um5GTkdXMWYwZXVZVkJmQ2F0a0x3NWlFek1SSmNYS3E4TFdXUDRDcDMrcW9TcTF0RERMMnZ2SjJyTTB5Y2htVk1hMlZhRUtMUzZ1WDR3PT0iDQogICAgICB9LA0KICAgICAgIlNpeExhYm9ycy5Gb250cyI6IHsNCiAgICAgICAgInR5cGUiOiAiVHJhbnNpdGl2ZSIsDQogICAgICAgICJyZXNvbHZlZCI6ICIxLjAuMCIsDQogICAgICAgICJjb250ZW50SGFzaCI6ICJMRlFzQ1psVjB4bFV5WEFPTVVvNWtrU2wrOHpBUVhYYmJkd1djaHRrMEI0bzd6b3RaaFFzUU9jSlVFTEdIZGZQZm0veERBc3o2aE9OQXVWMjViSmFBZz09Ig0KICAgICAgfQ0KICAgIH0NCiAgfQ0KfQ=='))
+            & $sdk restore Fixture.csproj --configfile NuGet.Config --packages $env:NUGET_PACKAGES --use-lock-file --locked-mode --no-http-cache --disable-parallel --verbosity quiet --tl:off '-p:RestoreAdditionalProjectSources=' '-p:RestoreFallbackFolders=' '-p:DisableImplicitNuGetFallbackFolder=true' *> restore.private.log
+            if ($LASTEXITCODE -ne 0) { throw 'OFFICIAL_RESTORE_REFUSED' }
+            $py = @'
+          """Offline R3 proposal: distinct raw-package and signature-validated NuGet hash semantics.
+          Pure byte contract only. Actual SDK verification adapter required; no network or signatures here.
+          """
+          import base64
+          import hashlib
+          import json
+          import re
+
+          OFFICIAL = "https://api.nuget.org/v3/index.json"
+          HASH_LINE = re.compile(rb"Content hash: ([A-Za-z0-9+/]{86}==)")
+          MAX_VERIFY_OUTPUT = 65536
+          MAX_METADATA = 4096
+
+          class Hold(Exception):
+              pass
+
+          def need(ok, code):
+              if not ok:
+                  raise Hold(code)
+
+          def canonical512(text, code):
+              need(type(text) is str and re.fullmatch(r"[A-Za-z0-9+/]{86}==", text) is not None, code)
+              try:
+                  raw = base64.b64decode(text, validate=True)
+              except ValueError:
+                  raise Hold(code) from None
+              need(len(raw) == 64 and base64.b64encode(raw).decode("ascii") == text, code)
+              return text
+
+          def verify_content_receipt(exitcode, output, lock_hash):
+              # NuGet may print Content hash even for failed/unsigned verification.
+              need(type(exitcode) is int and exitcode == 0, "NUGET_SIGNATURE_HOLD")
+              need(type(output) is bytes and 0 < len(output) <= MAX_VERIFY_OUTPUT, "NUGET_VERIFY_OUTPUT_HOLD")
+              lines = output.splitlines()
+              # Do not accept unresolved signature validation warnings merely because exit=0.
+              need(not any(re.search(rb"(?i)\bNU[0-9]{4}\b", line) or re.search(rb"(?i)^\s*(?:warning|warn|error)\s*:", line) for line in lines), "NUGET_VERIFY_WARNING_HOLD")
+              hits = [HASH_LINE.fullmatch(line) for line in lines]
+              hits = [m for m in hits if m is not None]
+              need(len(hits) == 1, "NUGET_CONTENT_LINE_HOLD")
+              value = canonical512(hits[0].group(1).decode("ascii"), "NUGET_CONTENT_FORMAT_HOLD")
+              need(value == lock_hash, "NUGET_VERIFIED_CONTENT_HASH_HOLD")
+              return value
+
+          def cache_metadata(metadata_bytes, lock_hash):
+              need(type(metadata_bytes) is bytes and 0 < len(metadata_bytes) <= MAX_METADATA, "NUGET_METADATA_SIZE_HOLD")
+              def unique(pairs):
+                  result = {}
+                  for k, v in pairs:
+                      need(k not in result, "NUGET_METADATA_DUPLICATE_HOLD")
+                      result[k] = v
+                  return result
+              try:
+                  meta = json.loads(metadata_bytes.decode("utf-8-sig"), object_pairs_hook=unique)
+              except (UnicodeError, json.JSONDecodeError):
+                  raise Hold("NUGET_METADATA_JSON_HOLD") from None
+              need(type(meta) is dict and set(meta) == {"version", "contentHash", "source"} and type(meta["version"]) is int and meta["version"] == 2, "NUGET_METADATA_SCHEMA_HOLD")
+              need(meta["source"] == OFFICIAL, "NUGET_METADATA_SOURCE_HOLD")
+              need(canonical512(meta["contentHash"], "NUGET_METADATA_HASH_FORMAT_HOLD") == lock_hash, "NUGET_METADATA_CONTENT_HASH_HOLD")
+
+          def receipt(raw_sha256, raw_sha512, raw_size, cache_raw_sha512_bytes, metadata_bytes, lock_hash, verification_exit, verification_output):
+              lock_hash = canonical512(lock_hash, "LOCK_CONTENT_HASH_FORMAT_HOLD")
+              need(type(raw_size) is int and 0 < raw_size <= 500_000_000 and type(raw_sha256) is str and re.fullmatch(r"[0-9a-f]{64}", raw_sha256) is not None, "RAW_PACKAGE_HASH_HOLD")
+              raw_hash = canonical512(raw_sha512, "RAW_PACKAGE_HASH_HOLD")
+              try:
+                  need(type(cache_raw_sha512_bytes) is bytes and len(cache_raw_sha512_bytes) == 88, "RAW_CACHE_HASH_FORMAT_HOLD")
+                  cache_raw = canonical512(cache_raw_sha512_bytes.decode("ascii"), "RAW_CACHE_HASH_FORMAT_HOLD")
+              except UnicodeError:
+                  raise Hold("RAW_CACHE_HASH_FORMAT_HOLD") from None
+              need(raw_hash == cache_raw, "RAW_CACHE_HASH_MISMATCH_HOLD")
+              cache_metadata(metadata_bytes, lock_hash)
+              verified = verify_content_receipt(verification_exit, verification_output, lock_hash)
+              return {"bytes": raw_size, "sha256": raw_sha256, "rawSha512": raw_hash, "contentHash": verified}
+
+          def verify_synthetic_bytes(raw_package, cache, meta, lock_hash, exitcode, output):
+              # Fixture helper only. A real package must be streamed and SDK-verified.
+              return receipt(hashlib.sha256(raw_package).hexdigest(),
+                             base64.b64encode(hashlib.sha512(raw_package).digest()).decode("ascii"),
+                             len(raw_package), cache, meta, lock_hash, exitcode, output)
+
+          import os
+          import pathlib
+          import subprocess
+          import threading
+          import time
+
+          # SDK output is a bounded receipt, not a package source. No shell, fallback,
+          # raw output, secrets or package-supplied command line.
+          class VerifyProcess:
+              def __init__(self, sdk, config, deadline):
+                  self.sdk, self.config, self.deadline = sdk, config, deadline
+
+              def __call__(self, package):
+                  remaining = self.deadline - time.monotonic()
+                  need(remaining > 0, "NUGET_VERIFY_DEADLINE_HOLD")
+                  args = [str(self.sdk), "nuget", "verify", str(package), "--all",
+                          "--verbosity", "normal", "--configfile", str(self.config)]
+                  env = os.environ.copy()
+                  env["DOTNET_CLI_UI_LANGUAGE"] = "en-US"
+                  env["NUGET_CERT_REVOCATION_MODE"] = "online"
+                  data = bytearray()
+                  failures = []
+                  try:
+                      proc = subprocess.Popen(args, shell=False, stdin=subprocess.DEVNULL,
+                                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                              env=env, cwd=str(self.config.parent))
+                  except OSError:
+                      raise Hold("NUGET_VERIFY_START_HOLD") from None
+                  def reader():
+                      try:
+                          while True:
+                              chunk = proc.stdout.read(4096)
+                              if not chunk: break
+                              if len(data)+len(chunk)>MAX_VERIFY_OUTPUT:
+                                  failures.append("NUGET_VERIFY_OUTPUT_HOLD")
+                                  proc.kill()
+                                  break
+                              data.extend(chunk)
+                      except (OSError,ValueError):
+                          failures.append("NUGET_VERIFY_CAPTURE_HOLD")
+                  t = threading.Thread(target=reader, daemon=True)
+                  try:
+                      t.start()
+                      try:
+                          exit_code = proc.wait(timeout=min(45, remaining))
+                      except subprocess.TimeoutExpired:
+                          proc.kill()
+                          try: proc.wait(timeout=5)
+                          except subprocess.TimeoutExpired: pass
+                          raise Hold("NUGET_VERIFY_TIMEOUT_HOLD") from None
+                      t.join(timeout=3)
+                      need(not t.is_alive(), "NUGET_VERIFY_CAPTURE_HOLD")
+                      need(not failures, failures[0] if failures else "NUGET_VERIFY_CAPTURE_HOLD")
+                      return exit_code, bytes(data)
+                  finally:
+                      if proc.poll() is None:
+                          proc.kill()
+                          try: proc.wait(timeout=5)
+                          except subprocess.TimeoutExpired: pass
+                      if not t.is_alive():
+                          proc.stdout.close()
+
+          # Conservative bounded NuGet version/range subset; unsupported syntax holds.
+          VERSION_RE = re.compile(r"(?:0|[1-9][0-9]{0,9})(?:\.(?:0|[1-9][0-9]{0,9})){0,3}(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?")
+          def valid_version(value):
+              return type(value) is str and 0<len(value)<=80 and VERSION_RE.fullmatch(value) is not None
+
+          def version_key(value):
+              core,sep,pre=value.split("+",1)[0].partition("-")
+              nums=tuple(int(x) for x in core.split("."))
+              prekey=tuple((0,int(x)) if x.isascii() and x.isdigit() else (1,x.lower()) for x in pre.split(".")) if sep else ()
+              return (nums+(0,)*(4-len(nums)),0 if sep else 1,prekey)
+
+          def valid_range(value):
+              if type(value) is not str or not 0<len(value)<=180: return False
+              if valid_version(value): return True
+              if value.startswith("[") and value.endswith("]") and valid_version(value[1:-1]): return True
+              if value[0] not in "[(" or value[-1] not in ")]" or value.count(",")!=1: return False
+              low,high=(x.strip(" ") for x in value[1:-1].split(","))
+              if not low and not high: return False
+              if not low and value[0] != "(": return False
+              if not high and value[-1] != ")": return False
+              if low and not valid_version(low): return False
+              if high and not valid_version(high): return False
+              if low and high:
+                  lo,hi=version_key(low),version_key(high)
+                  if lo>hi or (lo==hi and (value[0]!="[" or value[-1]!="]")): return False
+              return True
+
+          def exact_direct_request(value, pin):
+              return type(value) is str and value in (pin,"["+pin+", )","["+pin+",)")
+
+          def exact_path(p, code):
+              # Every existing component, including root/id/version, must be non-reparse.
+              try:
+                  need(p.is_absolute() and ".." not in p.parts,code)
+                  for q in (p,*p.parents):
+                      info=q.lstat()
+                      need(not q.is_symlink() and not(getattr(info,"st_file_attributes",0)&1024),code)
+                      if q!=p: need(q.is_dir(),code)
+                  need(str(p.resolve(strict=True))==str(p),code)
+              except OSError: raise Hold(code) from None
+
+          def bounded_file(p, limit, code):
+              try:
+                  exact_path(p,"PACKAGE_PATH_HOLD")
+                  info=p.lstat()
+                  need(p.is_file() and not p.is_symlink() and not (getattr(info,"st_file_attributes",0)&1024), code)
+                  need(0 < info.st_size <= limit, code)
+                  with p.open("rb") as f: value=f.read(limit+1)
+                  need(len(value)==info.st_size, code)
+                  return value
+              except OSError: raise Hold(code) from None
+
+          def raw_file_hash(p):
+              try:
+                  exact_path(p,"PACKAGE_PATH_HOLD")
+                  info=p.lstat()
+                  need(p.is_file() and not p.is_symlink() and not(getattr(info,"st_file_attributes",0)&1024) and 0<info.st_size<=500_000_000, "RAW_PACKAGE_FILE_HOLD")
+                  h256=hashlib.sha256(); h512=hashlib.sha512(); total=0
+                  with p.open("rb") as f:
+                      for chunk in iter(lambda:f.read(1024*1024),b""):
+                          total+=len(chunk)
+                          need(total<=500_000_000,"RAW_PACKAGE_FILE_HOLD")
+                          h256.update(chunk); h512.update(chunk)
+                  need(total==info.st_size,"RAW_PACKAGE_FILE_HOLD")
+                  return h256.hexdigest(),base64.b64encode(h512.digest()).decode("ascii"),total
+              except OSError: raise Hold("RAW_PACKAGE_FILE_HOLD") from None
+
+          def validate(root, verify):
+              root=pathlib.Path(root)
+              exact_path(root,"PACKAGE_PATH_HOLD")
+              exact_path(root.parent/"packages","PACKAGE_PATH_HOLD")
+              raw = bounded_file(root/"packages.lock.json",65536,"LOCK_SIZE_HOLD")
+              def unique(pairs):
+                  out={}
+                  for k,v in pairs:
+                      need(k not in out,"LOCK_DUPLICATE_HOLD");out[k]=v
+                  return out
+              try: d=json.loads(raw.decode("utf-8-sig"),object_pairs_hook=unique)
+              except (UnicodeError,json.JSONDecodeError): raise Hold("LOCK_JSON_HOLD") from None
+              need(type(d) is dict and set(d)=={"version","dependencies"} and type(d["version"]) is int and d["version"] in (1,2),"LOCK_SCHEMA_HOLD")
+              need(type(d["dependencies"]) is dict and len(d["dependencies"])==1,"LOCK_FRAMEWORK_COUNT_HOLD")
+              tfm,graph=next(iter(d["dependencies"].items()))
+              need(tfm in ("net10.0-windows7.0","net10.0-windows") and type(graph) is dict and 4<=len(graph)<=128,"LOCK_FRAMEWORK_GRAPH_HOLD")
+              direct={"naudio":"2.2.1","system.speech":"10.0.14","pdfpig":"0.1.16","closedxml":"0.105.1"}
+              names={}; planned=[]
+              for name,spec in graph.items():
+                  key=name.lower()
+                  need(key not in names and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}",key),"LOCK_PACKAGE_NAME_HOLD")
+                  names[key]=spec
+                  need(type(spec) is dict and set(spec)<={"type","requested","resolved","contentHash","dependencies"} and {"type","resolved","contentHash"}<=set(spec) and spec["type"] in ("Direct","Transitive"),"LOCK_PACKAGE_SCHEMA_HOLD")
+                  version=spec["resolved"]
+                  need(valid_version(version),"LOCK_VERSION_HOLD")
+                  need((spec["type"]=="Direct")== (key in direct),"LOCK_DIRECT_TYPE_HOLD")
+                  if key in direct:
+                      need(version==direct[key],"LOCK_DIRECT_PIN_HOLD")
+                      need(exact_direct_request(spec.get("requested"),direct[key]),"LOCK_DIRECT_REQUEST_HOLD")
+                  if "requested" in spec: need(valid_range(spec["requested"]),"LOCK_REQUEST_RANGE_HOLD")
+                  canonical512(spec["contentHash"],"LOCK_CONTENT_HASH_FORMAT_HOLD")
+                  p=root.parent/"packages"/key/version.lower()/(key+"."+version.lower()+".nupkg")
+                  planned.append((name,version,p,spec["contentHash"]))
+              need(set(direct)<=set(names),"LOCK_DIRECT_SET_HOLD")
+              for spec in names.values():
+                  deps=spec.get("dependencies",{})
+                  need(type(deps) is dict,"LOCK_DEPENDENCY_SCHEMA_HOLD")
+                  for dep,dep_range in deps.items():
+                      need(dep.lower() in names,"LOCK_TRANSITIVE_EDGE_HOLD")
+                      need(valid_range(dep_range),"LOCK_DEPENDENCY_RANGE_HOLD")
+              for _,_,p,_ in planned: exact_path(p,"PACKAGE_PATH_HOLD")
+              expected={str(p) for _,_,p,_ in planned}
+              actual={str(p) for p in (root.parent/"packages").glob("*/*/*.nupkg")}
+              need(actual==expected,"LOCK_PACKAGE_SET_HOLD")
+              manifest=[]; recorded=[]
+              for name,version,p,lock_hash in planned:
+                  raw_hashes=raw_file_hash(p)
+                  cache=bounded_file(p.with_name(p.name+".sha512"),88,"RAW_CACHE_HASH_FORMAT_HOLD")
+                  meta=bounded_file(p.parent/".nupkg.metadata",MAX_METADATA,"NUGET_METADATA_SIZE_HOLD")
+                  # No signature verify call if metadata or raw cache digest already fails.
+                  try: cache_text=cache.decode("ascii")
+                  except UnicodeError: raise Hold("RAW_CACHE_HASH_FORMAT_HOLD") from None
+                  need(canonical512(cache_text,"RAW_CACHE_HASH_FORMAT_HOLD")==raw_hashes[1],"RAW_CACHE_HASH_MISMATCH_HOLD")
+                  cache_metadata(meta,lock_hash)
+                  rc, output=verify(p)
+                  result=receipt(*raw_hashes,cache,meta,lock_hash,rc,output)
+                  need(raw_file_hash(p)==raw_hashes,"RAW_PACKAGE_CHANGED_HOLD")
+                  need(bounded_file(p.with_name(p.name+".sha512"),88,"RAW_CACHE_HASH_FORMAT_HOLD")==cache and bounded_file(p.parent/".nupkg.metadata",MAX_METADATA,"NUGET_METADATA_SIZE_HOLD")==meta,"NUGET_CACHE_CHANGED_HOLD")
+                  manifest.append({"id":name,"version":version,**result})
+                  recorded.append((p,raw_hashes,cache,meta))
+              # A later SDK verification must not invalidate an earlier receipt.
+              for p,raw_hashes,cache,meta in recorded:
+                  need(raw_file_hash(p)==raw_hashes,"RAW_PACKAGE_CHANGED_HOLD")
+                  need(bounded_file(p.with_name(p.name+".sha512"),88,"RAW_CACHE_HASH_FORMAT_HOLD")==cache and bounded_file(p.parent/".nupkg.metadata",MAX_METADATA,"NUGET_METADATA_SIZE_HOLD")==meta,"NUGET_CACHE_CHANGED_HOLD")
+              need(bounded_file(root/"packages.lock.json",65536,"LOCK_SIZE_HOLD")==raw,"LOCK_CHANGED_HOLD")
+              need({str(p) for p in (root.parent/"packages").glob("*/*/*.nupkg")}==expected,"LOCK_PACKAGE_SET_HOLD")
+              return raw,manifest
+
+          def emit(label,payload):
+              b64=base64.b64encode(payload).decode("ascii")
+              chunks=[b64[i:i+2000] for i in range(0,len(b64),2000)]
+              need(1<=len(chunks)<=64,"PUBLIC_RECEIPT_SIZE_HOLD")
+              print(f"{label}_SHA256={hashlib.sha256(payload).hexdigest()}")
+              print(f"{label}_BYTES={len(payload)}")
+              print(f"{label}_CHUNKS={len(chunks)}")
+              for i,chunk in enumerate(chunks,1): print(f"{label}_{i:03d}={chunk}")
+
+          def main():
+              root=pathlib.Path.cwd()
+              sdk=pathlib.Path(os.environ["ProgramFiles"])/"dotnet"/"dotnet.exe"
+              raw,manifest=validate(root,VerifyProcess(sdk,root/"NuGet.Config",time.monotonic()+480))
+              manifest_raw=json.dumps(sorted(manifest,key=lambda x:x["id"].lower()),sort_keys=True,separators=(",",":"),ensure_ascii=True).encode("ascii")
+              need(len(raw)==4594 and hashlib.sha256(raw).hexdigest()=="2d88f64a4a9f76bb1437563f9042f2830e282f9d96454e75df4275c4c847fdb1","STAGE2_LOCK_PIN_HOLD")
+              need(len(manifest_raw)==5461 and hashlib.sha256(manifest_raw).hexdigest()=="06d4eb650c4194ab090b686c38646c817ad1bf10656b1bd6e783b28075bda232","STAGE2_PACKAGE_RECEIPT_PIN_HOLD")
+              # Ensure both receipts fit before emitting either.
+              need(0<len(manifest_raw)<=96000 and 0<len(raw)<=65536,"PUBLIC_RECEIPT_SIZE_HOLD")
+              emit("PUBLIC_NUGET_LOCK",raw)
+              emit("PUBLIC_NUGET_PACKAGES",manifest_raw)
+              print(f"PUBLIC_NUGET_PACKAGE_COUNT={len(manifest)}")
+              print("OFFICIAL_DEPENDENCY_LOCK_PASS")
+
+          if __name__=="__main__":
+              try: main()
+              except Hold as exc:
+                  # Fixed stage codes only, not package name, path, exception details, or raw output.
+                  code=str(exc)
+                  print(code if re.fullmatch(r"[A-Z0-9_]{3,80}_HOLD",code) else "LOCK_VALIDATOR_INTERNAL_HOLD")
+                  raise SystemExit(1)
+              except Exception:
+                  print("LOCK_VALIDATOR_INTERNAL_HOLD")
+                  raise SystemExit(1)
+          '@
+            $py | Set-Content -LiteralPath verify.py -Encoding utf8NoBOM
+            & $python -I verify.py 2> verifier.private.log
+            if ($LASTEXITCODE -ne 0) { throw 'LOCK_VALIDATION_REFUSED' }
+            $helper = @'
+          # Materialized source and exact package bytes rechecked before offline build.
+          import hashlib,json,os,pathlib,re,sys
+          def h(b):return hashlib.sha256(b).hexdigest()
+          def need(v):
+              if not v:raise ValueError("QA_PREBUILD_HOLD")
+          def digest(p):
+              for q in (p,*p.parents):
+                  st=q.lstat()
+                  need(not q.is_symlink() and not(getattr(st,"st_file_attributes",0)&1024))
+              need(p.is_file() and p.stat().st_size<=500_000_000)
+              x=hashlib.sha256()
+              with p.open("rb") as f:
+                  for b in iter(lambda:f.read(1024*1024),b""):x.update(b)
+              return p.stat().st_size,x.hexdigest()
+          def inventory(base):
+              out={}
+              for p in base.rglob("*"):
+                  st=p.lstat()
+                  need(not p.is_symlink() and not(getattr(st,"st_file_attributes",0)&1024))
+                  if p.is_file():out[p.relative_to(base).as_posix()]=digest(p)
+              return out
+          def main():
+              root=pathlib.Path(os.environ["QA_ROOT"]);p=root/"project"
+              need(root.parent==pathlib.Path(os.environ["RUNNER_TEMP"]) and re.fullmatch(r"KhadimiRealViewQA-[0-9a-f]{32}",root.name))
+              record=root/"package-tree-snapshot.json"
+              if sys.argv[1:]==["snapshot"]:
+                  # Immutable source-free post-restore snapshot, includes every extracted
+                  # file consumed by SDK; no private data has been read yet.
+                  m={"packages":inventory(root/"packages"),"obj":inventory(p/"obj"),"scaffold":{n:digest(p/n) for n in ("Fixture.csproj","global.json","NuGet.Config","packages.lock.json","verify.py")}}
+                  need(0<len(m["packages"])<=20000 and 0<len(m["obj"])<=1000)
+                  raw=json.dumps(m,sort_keys=True,separators=(",",":")).encode()
+                  with record.open("xb") as f:f.write(raw)
+                  print("EXTRACTED_PACKAGE_TREE_SNAPSHOT_PASS")
+                  return
+              need(sys.argv[1:]==["check"])
+              raw_snapshot=record.read_bytes();need(h(raw_snapshot)==os.environ["QA_PACKAGE_TREE_SHA"])
+              before=json.loads(raw_snapshot)
+              need({k:list(v) for k,v in inventory(root/"packages").items()}==before["packages"] and {k:list(v) for k,v in inventory(p/"obj").items()}==before["obj"] and {n:list(digest(p/n)) for n in ("Fixture.csproj","global.json","NuGet.Config","packages.lock.json","verify.py")}==before["scaffold"])
+              raw=(p/"packages.lock.json").read_bytes()
+              need(len(raw)==4594 and h(raw)=="2d88f64a4a9f76bb1437563f9042f2830e282f9d96454e75df4275c4c847fdb1")
+              mraw=(root/"provenance/private-manifest.json").read_bytes()
+              need(len(mraw)==9787 and h(mraw)=="5dbd09f3352d6a398947e154a396cb895576bc0d88b08eafef6d19fa6a22942d")
+              m=json.loads(mraw)
+              expected=set()
+              for e in m["entries"]:
+                  target=(p if e["scope"]=="compile" else root/"provenance").joinpath(*e["path"].split("/"))
+                  need(digest(target)==(e["size"],e["sha256"]))
+                  if e["scope"]=="compile":expected.add(e["path"])
+              # Exactly the 38 source paths plus fixed restore scaffolding at project root.
+              scaffolding={"Fixture.csproj","global.json","NuGet.Config","packages.lock.json","verify.py","restore.private.log","verifier.private.log"}
+              actual=set()
+              for z in p.rglob("*"):
+                  rel=z.relative_to(p).as_posix();st=z.lstat()
+                  need(not z.is_symlink() and not(getattr(st,"st_file_attributes",0)&1024))
+                  if z.is_file() and not rel.startswith("obj/") and rel not in scaffolding:actual.add(rel)
+              need(actual==expected and len(actual)==38)
+              praw=(root/"provenance/provisioning-pins.json").read_bytes()
+              need(len(praw)==3463 and h(praw)=="2a33e6921a89e416547bcb5df6438c8c3522736a8dec9b7cdf04204bdccf5b37")
+              prov=json.loads(praw)
+              expected_old={e["name"]:(e["bytes"],e["sha256"]) for e in prov["files"] if e["name"].startswith("OldSyntheticFixture.")}
+              expected_helpers={e["name"]:(e["bytes"],e["sha256"]) for e in prov["files"] if not e["name"].startswith("OldSyntheticFixture.") and e["name"]!="restart-supervisor.py"}
+              need(len(expected_old)==2 and len(expected_helpers)==12 and inventory(root/"old-project")==expected_old and inventory(root/"helper-project")==expected_helpers)
+              need(inventory(root/"supervisor")=={"restart-supervisor.py":(7646,"eebc9e2d4797eb89d14883fb6dd0194aeb060f8b3d969b6044e2364af37c824c")})
+              print("PRIVATE_SOURCE_AND_PACKAGE_TREE_RECHECK_PASS")
+          if __name__=="__main__":
+              try:main()
+              except Exception:print("QA_PREBUILD_HOLD");raise SystemExit(1)
+          '@
+            $helper | Set-Content -LiteralPath (Join-Path $root 'precheck.py') -Encoding utf8NoBOM
+            $env:QA_ROOT=$root
+            & $python -I (Join-Path $root 'precheck.py') snapshot
+            if ($LASTEXITCODE -ne 0) { throw 'QA_PACKAGE_SNAPSHOT_HOLD' }
+            $treeSha=(Get-FileHash -LiteralPath (Join-Path $root 'package-tree-snapshot.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+            [IO.File]::AppendAllText($env:GITHUB_ENV,"QA_ROOT=$root`nQA_PACKAGE_TREE_SHA=$treeSha`n")
+            $packageReady=$true
+            Write-Output 'PUBLIC_LOCK_AND_SIGNATURE_PREFLIGHT_PASS_BEFORE_SOURCE'
+          } finally {
+            Pop-Location
+            if (!$packageReady) {
+              if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($root)) -cne [IO.Path]::GetFullPath($env:RUNNER_TEMP) -or [IO.Path]::GetFileName($root) -cnotmatch '^KhadimiRealViewQA-[0-9a-f]{32}$') { throw 'QA_CLEANUP_PATH_HOLD' }
+              Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop
+            }
+          }
+      - name: Materialize reviewed private source via exact read-only Git objects
+        env:
+          QA_READ_KEY: ${{ secrets.KHADIMI_SOURCE_READ_KEY }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=[IO.Path]::GetFullPath($env:QA_ROOT)
+          if ($env:RUNNER_DEBUG -eq '1' -or [IO.Path]::GetDirectoryName($root) -cne [IO.Path]::GetFullPath($env:RUNNER_TEMP) -or [IO.Path]::GetFileName($root) -cnotmatch '^KhadimiRealViewQA-[0-9a-f]{32}$') {throw 'QA_SCOPE_HOLD'}
+          $credentialDir=Join-Path $root 'source-auth'
+          $key=Join-Path $credentialDir 'read-only-key'
+          $known=Join-Path $credentialDir 'known_hosts'
+          try {
+            $secret=$env:QA_READ_KEY
+            Remove-Item Env:QA_READ_KEY -ErrorAction Stop
+            if ([string]::IsNullOrWhiteSpace($secret) -or $secret.Length -gt 16384 -or !$secret.StartsWith('-----BEGIN OPENSSH PRIVATE KEY-----')) {throw 'QA_SOURCE_CREDENTIAL_HOLD'}
+            $null=New-Item -ItemType Directory -Path $credentialDir -ErrorAction Stop
+            $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+            $acl=[Security.AccessControl.DirectorySecurity]::new()
+            $acl.SetOwner($sid);$acl.SetAccessRuleProtection($true,$false)
+            $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
+            Set-Acl -LiteralPath $credentialDir -AclObject $acl
+            $readback=Get-Acl -LiteralPath $credentialDir
+            if (!$readback.AreAccessRulesProtected -or @($readback.Access).Count-ne 1 -or $readback.Access[0].IdentityReference.Translate([Security.Principal.SecurityIdentifier]) -ne $sid) {throw 'QA_SOURCE_CREDENTIAL_ACL_HOLD'}
+            [IO.File]::WriteAllText($key,$secret.TrimEnd([char[]]@([char]13,[char]10)) + "`n",[Text.UTF8Encoding]::new($false))
+            $secret=$null
+            $keyAcl=Get-Acl -LiteralPath $key
+            if (@($keyAcl.Access).Count-ne 1 -or $keyAcl.Access[0].IdentityReference.Translate([Security.Principal.SecurityIdentifier]) -ne $sid) {throw 'QA_SOURCE_CREDENTIAL_ACL_HOLD'}
+            [IO.File]::WriteAllText($known,"github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl`n",[Text.UTF8Encoding]::new($false))
+            $ssh='C:\Windows\System32\OpenSSH\ssh.exe'
+            $python='C:\hostedtoolcache\windows\Python\3.12.10\x64\python.exe'
+            foreach($exe in @($ssh,$python)) {if (!(Test-Path -LiteralPath $exe -PathType Leaf) -or ((Get-Item -LiteralPath $exe).Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'QA_SOURCE_TOOL_HOLD'}}
+            foreach($item in Get-ChildItem Env:) {if ($item.Name -match 'TOKEN|SECRET|PASSWORD|PRIVATE_KEY|CREDENTIAL|API_KEY|AUTHORIZATION|SSH_AUTH_SOCK|GIT_CONFIG|GIT_SSH|GIT_ASKPASS'){[Environment]::SetEnvironmentVariable($item.Name,$null,'Process')}}
+            $env:GIT_SSH_COMMAND='"'+$ssh.Replace('\','/')+'" -F none -i "'+$key.Replace('\','/')+'" -o UserKnownHostsFile="'+$known.Replace('\','/')+'" -o GlobalKnownHostsFile=NUL -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 -o IdentitiesOnly=yes -o BatchMode=yes -o ForwardAgent=no -o ClearAllForwardings=yes -o ConnectTimeout=15'
+            $helper=@'
+          """Private source materialization. No private filenames or bytes on stdout/stderr."""
+          import hashlib, json, os, pathlib, re, subprocess, sys, threading
+          class Hold(Exception): pass
+          def need(v,code):
+              if not v: raise Hold(code)
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          def blob(b):return hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()
+          def strict_json(b):
+              def unique(pairs):
+                  out={}
+                  for k,v in pairs:
+                      need(k not in out,"QA_MANIFEST_JSON_HOLD");out[k]=v
+                  return out
+              return json.loads(b.decode("ascii"),object_pairs_hook=unique)
+          def path_ok(p):
+              return type(p) is str and 0<len(p)<=180 and all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*",s) and not s.endswith(".") and s.lower().split(".")[0] not in {"con","prn","aux","nul",*[f"com{i}" for i in range(1,10)],*[f"lpt{i}" for i in range(1,10)]} for s in p.split("/"))
+          def parse_manifest(raw):
+              need(len(raw)==9787 and sha(raw)=="5dbd09f3352d6a398947e154a396cb895576bc0d88b08eafef6d19fa6a22942d" and blob(raw)=="490cf3eb61cca119054fe79aa3bb2a0064fbc557","QA_MANIFEST_PIN_HOLD")
+              m=strict_json(raw)
+              need(set(m)=={"schema","original_commit","original_tree","entries","guard","helpers"} and m["schema"]=="khadimi-owned-inert-view-private-allowlist-v1" and m["original_commit"]=="18e6af84bc28f01c202e0b0ff5752293c55505c1" and m["original_tree"]=="eb89edae80ab66f3ad6a85b00bd5437c12f041ef","QA_MANIFEST_SCHEMA_HOLD")
+              need(type(m["entries"]) is list and len(m["entries"])==40,"QA_MANIFEST_COUNT_HOLD")
+              names=set();scope={"compile":0,"provenance":0}
+              def entry(e,guard=False):
+                  need(type(e) is dict and set(e)==({"path","mode","size","sha256","git_blob"} if guard else {"path","mode","size","sha256","git_blob","scope"}),"QA_ENTRY_SCHEMA_HOLD")
+                  p=e["path"]
+                  need((p==".qa/real-view-r2/guard.ps1" if guard else path_ok(p)) and p.lower() not in names and e["mode"]=="100644","QA_ENTRY_PATH_HOLD")
+                  names.add(p.lower())
+                  need(type(e["size"]) is int and 0<e["size"]<=2_000_000 and re.fullmatch(r"[0-9a-f]{64}",e["sha256"]) and re.fullmatch(r"[0-9a-f]{40}",e["git_blob"]),"QA_ENTRY_PIN_HOLD")
+                  if not guard:
+                      s=e["scope"];need(s in scope,"QA_ENTRY_SCOPE_HOLD")
+                      need((s=="provenance")== (pathlib.PurePosixPath(p).suffix.lower()==".csproj" or p=="global.json"),"QA_ENTRY_SCOPE_HOLD")
+                      if s=="compile": need(pathlib.PurePosixPath(p).suffix.lower() in (".cs",".xaml",".ico",".pem"),"QA_ENTRY_SCOPE_HOLD")
+                      scope[s]+=1
+              for e in m["entries"]:entry(e)
+              entry(m["guard"],True)
+              need(type(m["helpers"]) is list and len(m["helpers"])==3,"QA_HELPER_COUNT_HOLD")
+              helper_names={"OwnedInertViewHelper.cs","SyntheticTreeSnapshot.cs","OwnedInertViewHelper.csproj"}
+              actual_helpers=set()
+              for e in m["helpers"]:
+                  need(type(e) is dict and set(e)=={"path","mode","size","sha256","git_blob"},"QA_HELPER_SCHEMA_HOLD")
+                  p=e["path"];name=pathlib.PurePosixPath(p).name
+                  need(p==".qa/owned-inert-view/"+name and name in helper_names and name not in actual_helpers and p.lower() not in names and e["mode"]=="100644","QA_HELPER_PATH_HOLD")
+                  need(type(e["size"]) is int and 0<e["size"]<=(30018 if name=="OwnedInertViewHelper.cs" else 25000) and re.fullmatch(r"[0-9a-f]{64}",e["sha256"]) and re.fullmatch(r"[0-9a-f]{40}",e["git_blob"]),"QA_HELPER_PIN_HOLD")
+                  actual_helpers.add(name);names.add(p.lower())
+              need(actual_helpers==helper_names,"QA_HELPER_SET_HOLD")
+              need(scope=={"compile":38,"provenance":2},"QA_ENTRY_COUNT_HOLD")
+              return m
+          def checked_file(p):
+              for q in (p,*p.parents):
+                  if q.exists():
+                      st=q.lstat()
+                      need(not q.is_symlink() and not(getattr(st,"st_file_attributes",0)&1024),"QA_PATH_REPARSE_HOLD")
+              need(p.is_absolute() and ".." not in p.parts,"QA_PATH_HOLD")
+          def verify_entry(e,data):
+              need(len(data)==e["size"] and sha(data)==e["sha256"] and blob(data)==e["git_blob"],"QA_BLOB_BYTES_HOLD")
+          def write_entry(base,p,data):
+              need(path_ok(p),"QA_ENTRY_PATH_HOLD")
+              dest=base.joinpath(*p.split("/")); checked_file(dest)
+              need(dest.is_relative_to(base) and not dest.exists(),"QA_DESTINATION_HOLD")
+              dest.parent.mkdir(parents=True,exist_ok=True);checked_file(dest.parent)
+              with dest.open("xb") as f:f.write(data)
+              need(dest.read_bytes()==data,"QA_DESTINATION_HOLD")
+          def materialize(root,manifest,reader):
+              project=root/"project";proof=root/"provenance";proof.mkdir(exist_ok=False)
+              for e in manifest["entries"]:
+                  data=reader(e);verify_entry(e,data)
+                  write_entry(project if e["scope"]=="compile" else proof,e["path"],data)
+              # Existing prior helper and guard are not fetched or materialized.
+              # No private repository root or sibling QA source compiled.
+              assert sum(e["scope"]=="compile" for e in manifest["entries"])==38
+              for e in manifest["entries"]:
+                  p=(project if e["scope"]=="compile" else proof).joinpath(*e["path"].split("/")); verify_entry(e,p.read_bytes())
+          def git_fetch_main(root,commit,git):
+              bare=root/"source-objects";bare.mkdir(exist_ok=False)
+              env=os.environ.copy()
+              # User/system Git config and lazy fetching disabled. Existing fixed SSH
+              # command is set by the protected source step and deleted afterwards.
+              env.update(GIT_CONFIG_NOSYSTEM="1",GIT_CONFIG_GLOBAL=os.devnull,GIT_TERMINAL_PROMPT="0",GIT_NO_LAZY_FETCH="1",GIT_OPTIONAL_LOCKS="0")
+              def run(args,limit=4000000,timeout=45):
+                  # Known Git executable, fixed command/validated OIDs only; private
+                  # output is retained in process memory, never printed.
+                  try:
+                      proc=subprocess.Popen([str(git),*args],cwd=bare,env=env,stdin=subprocess.DEVNULL,
+                                            stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+                  except OSError:raise Hold("QA_GIT_PROCESS_HOLD") from None
+                  out=bytearray();err=bytearray();failed=[]
+                  def drain(pipe,buf,maxsize):
+                      try:
+                          while True:
+                              chunk=pipe.read(4096)
+                              if not chunk:break
+                              if len(buf)+len(chunk)>maxsize:
+                                  failed.append(True);proc.kill();break
+                              buf.extend(chunk)
+                      except (OSError,ValueError):failed.append(True)
+                  ts=[threading.Thread(target=drain,args=(proc.stdout,out,limit),daemon=True),
+                      threading.Thread(target=drain,args=(proc.stderr,err,65536),daemon=True)]
+                  try:
+                      for t in ts:t.start()
+                      try:rc=proc.wait(timeout=timeout)
+                      except subprocess.TimeoutExpired:raise Hold("QA_GIT_PROCESS_HOLD") from None
+                      for t in ts:t.join(timeout=3)
+                      need(not any(t.is_alive() for t in ts) and not failed and rc==0 and b"filtering not recognized" not in err.lower(),"QA_GIT_PROCESS_HOLD")
+                      return bytes(out)
+                  finally:
+                      if proc.poll() is None:
+                          proc.kill()
+                          try:proc.wait(timeout=5)
+                          except subprocess.TimeoutExpired:pass
+                      for t,pipe in zip(ts,(proc.stdout,proc.stderr)):
+                          if not t.is_alive():pipe.close()
+              run(["init","--bare","--quiet"])
+              run(["remote","add","origin","git@github.com:loudply0-eng/khadimi-almoti.git"])
+              run(["config","remote.origin.promisor","true"])
+              run(["config","remote.origin.partialclonefilter","blob:none"])
+              run(["fetch","--quiet","--no-tags","--depth=1","--filter=blob:none","origin",commit],timeout=90)
+              need(run(["rev-parse","FETCH_HEAD"]).strip()==commit.encode(),"QA_SOURCE_COMMIT_HOLD")
+              need(run(["rev-parse",commit+"^{tree}"]).strip()==b"609cea0cc43f1a640be85966c69a446e67dc842d","QA_SOURCE_TREE_HOLD")
+              def inventory():
+                  raw=run(["cat-file","--batch-all-objects","--batch-check=%(objectname) %(objecttype)"],limit=65536)
+                  out={}
+                  for line in raw.splitlines():
+                      oid,kind=line.split()
+                      need(re.fullmatch(rb"[0-9a-f]{40}",oid) and kind in (b"blob",b"commit",b"tree") and oid not in out,"QA_GIT_INVENTORY_HOLD")
+                      out[oid.decode()]=kind
+                  return out
+              need(not any(k==b"blob" for k in inventory().values()),"QA_FILTERED_FETCH_HOLD")
+              def read_blob(path,oid,size):
+                  tree=run(["ls-tree",commit,"--",path],limit=1024)
+                  need(tree==f"100644 blob {oid}\t{path}\n".encode("ascii"),"QA_SOURCE_TREE_ENTRY_HOLD")
+                  if oid not in inventory():
+                      # Direct explicit object want, not broad fallback/lazy checkout.
+                      run(["fetch","--quiet","--no-tags","--depth=1","--filter=blob:none","origin",oid],timeout=45)
+                  need(run(["cat-file","-t",oid],limit=16).strip()==b"blob" and run(["cat-file","-s",oid],limit=32).strip()==str(size).encode(),"QA_BLOB_TYPE_SIZE_HOLD")
+                  data=run(["cat-file","blob",oid],limit=size)
+                  need(len(data)==size and blob(data)==oid,"QA_BLOB_BYTES_HOLD")
+                  return data
+              raw=read_blob(".qa/real-view-r2/manifest.json","490cf3eb61cca119054fe79aa3bb2a0064fbc557",9787)
+              m=parse_manifest(raw)
+              approved={e["git_blob"] for e in m["entries"]}|{"490cf3eb61cca119054fe79aa3bb2a0064fbc557"}
+              def reader(e):
+                  data=read_blob(e["path"],e["git_blob"],e["size"])
+                  need({oid for oid,kind in inventory().items() if kind==b"blob"}<=approved,"QA_UNAPPROVED_BLOB_HOLD")
+                  return data
+              praw=read_blob(".qa/independent-restart/source-pins.json","a87f8eeddc2aad373642fc1a9c660ccca17b40a8",3463)
+              need(sha(praw)=="2a33e6921a89e416547bcb5df6438c8c3522736a8dec9b7cdf04204bdccf5b37","QA_PROVISION_PIN_HOLD")
+              prov=strict_json(praw)
+              need(set(prov)=={"scope","files","production_authority"} and prov["production_authority"] is False and len(prov["files"])==15,"QA_PROVISION_SCHEMA_HOLD")
+              names=set()
+              for e in prov["files"]:
+                  need(type(e) is dict and set(e)=={"name","bytes","sha256","git_blob"} and e["name"] not in names and e["name"] in ["BootstrapDescriptorVerifier.cs","OldSyntheticFixture.cs","OldSyntheticFixture.csproj","OwnedInertProbe.cs","SyntheticProbationJournal.cs","SyntheticProvisioningFixture.cs","SyntheticProvisioningFixture.csproj","SyntheticReleaseReference.cs","SyntheticTreeSnapshot.cs","UpdateManifestVerifier.cs","UpdatePackageArchive.cs","UpdatePublisherKey.cs","UpdatePublisherPublicKey.pem","WindowsUpdateIdentityObservation.cs","restart-supervisor.py"] and type(e["bytes"]) is int and 0<e["bytes"]<=(32662 if e["name"]=="OwnedInertProbe.cs" else 33159 if e["name"]=="SyntheticProvisioningFixture.cs" else 25000) and re.fullmatch(r"[0-9a-f]{64}",e["sha256"]) and re.fullmatch(r"[0-9a-f]{40}",e["git_blob"]),"QA_PROVISION_ENTRY_HOLD")
+                  names.add(e["name"])
+              approved={e["git_blob"] for e in m["entries"]}|{"490cf3eb61cca119054fe79aa3bb2a0064fbc557","a87f8eeddc2aad373642fc1a9c660ccca17b40a8"}|{e["git_blob"] for e in prov["files"]}
+              materialize(root,m,reader)
+              for e in prov["files"]:
+                  data=read_blob(".qa/independent-restart/"+e["name"],e["git_blob"],e["bytes"])
+                  need(sha(data)==e["sha256"],"QA_PROVISION_BYTES_HOLD")
+                  dest=root/("old-project" if e["name"].startswith("OldSyntheticFixture.") else "supervisor" if e["name"]=="restart-supervisor.py" else "helper-project")
+                  write_entry(dest,e["name"],data)
+                  need({oid for oid,kind in inventory().items() if kind==b"blob"}<=approved,"QA_UNAPPROVED_BLOB_HOLD")
+              write_entry(root/"provenance","provisioning-pins.json",praw)
+              need({oid for oid,kind in inventory().items() if kind==b"blob"}==approved,"QA_FINAL_BLOB_SET_HOLD")
+              # Keep content manifest private in local provenance for final prebuild rehash.
+              write_entry(root/"provenance","private-manifest.json",raw)
+          if __name__=="__main__":
+              try:
+                  root=pathlib.Path(os.environ["QA_ROOT"]);checked_file(root)
+                  need(root.parent==pathlib.Path(os.environ["RUNNER_TEMP"]) and re.fullmatch(r"KhadimiRealViewQA-[0-9a-f]{32}",root.name),"QA_SCOPE_HOLD")
+                  commit=os.environ["QA_SOURCE_COMMIT"]
+                  need(re.fullmatch(r"[0-9a-f]{40}",commit) and commit!="0"*40,"QA_SOURCE_COMMIT_HOLD")
+                  git=pathlib.Path(r"C:\Program Files\Git\cmd\git.exe");checked_file(git);need(git.is_file(),"QA_GIT_PIN_HOLD")
+                  git_fetch_main(root,commit,git)
+                  print("PRIVATE_SOURCE_AND_RESTART_PINS_PASS=40+15")
+              except Hold as exc:
+                  code=str(exc);print(code if re.fullmatch(r"QA_[A-Z0-9_]+_HOLD",code) else "QA_SOURCE_INTERNAL_HOLD")
+                  raise SystemExit(1)
+              except Exception:
+                  print("QA_SOURCE_INTERNAL_HOLD");raise SystemExit(1)
+          '@
+            $helper | Set-Content -LiteralPath (Join-Path $root 'source-import.py') -Encoding utf8NoBOM
+            & $python -I (Join-Path $root 'source-import.py') 2> (Join-Path $root 'source-import.private.log')
+            if ($LASTEXITCODE -ne 0) {throw 'QA_SOURCE_IMPORT_HOLD'}
+          } finally {
+            $secret=$null
+            Remove-Item Env:GIT_SSH_COMMAND -ErrorAction SilentlyContinue
+            Remove-Item Env:QA_READ_KEY -ErrorAction SilentlyContinue
+            foreach($file in @($key,$known)) {if (Test-Path -LiteralPath $file) {Remove-Item -LiteralPath $file -Force -ErrorAction Stop}}
+            if (Test-Path -LiteralPath $credentialDir) {Remove-Item -LiteralPath $credentialDir -ErrorAction Stop}
+            if ((Test-Path -LiteralPath $key) -or (Test-Path -LiteralPath $credentialDir)) {throw 'QA_SOURCE_CREDENTIAL_CLEANUP_HOLD'}
+          }
+          $objects=[IO.Path]::GetFullPath((Join-Path $root 'source-objects'))
+          if ([IO.Path]::GetDirectoryName($objects) -cne $root -or [IO.Path]::GetFileName($objects) -cne 'source-objects' -or !(Test-Path -LiteralPath $objects -PathType Container)) {throw 'QA_SOURCE_OBJECT_CLEANUP_HOLD'}
+          if (((Get-Item -LiteralPath $objects).Attributes -band [IO.FileAttributes]::ReparsePoint) -or @(Get-ChildItem -LiteralPath $objects -Recurse -Force -ErrorAction Stop | Where-Object {$_.Attributes -band [IO.FileAttributes]::ReparsePoint}).Count-ne 0) {throw 'QA_SOURCE_OBJECT_CLEANUP_HOLD'}
+          Remove-Item -LiteralPath $objects -Recurse -Force -ErrorAction Stop
+          if (Test-Path -LiteralPath $objects) {throw 'QA_SOURCE_OBJECT_CLEANUP_HOLD'}
+          Write-Host 'SOURCE_CREDENTIAL_AND_OBJECT_DATABASE_CLOSED_BEFORE_BUILD'
+      - name: Compile exact synthetic binaries, exercise swap and owned inert rollback only
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=[IO.Path]::GetFullPath($env:QA_ROOT)
+          if ($env:RUNNER_DEBUG -eq '1' -or [IO.Path]::GetDirectoryName($root) -cne [IO.Path]::GetFullPath($env:RUNNER_TEMP) -or [IO.Path]::GetFileName($root) -cnotmatch '^KhadimiRealViewQA-[0-9a-f]{32}$' -or (Test-Path -LiteralPath (Join-Path $root 'source-auth')) -or (Test-Path -LiteralPath (Join-Path $root 'source-objects'))) {throw 'QA_SCOPE_HOLD'}
+          foreach($item in Get-ChildItem Env:) {if ($item.Name -match 'TOKEN|SECRET|PASSWORD|PRIVATE_KEY|CREDENTIAL|API_KEY|AUTHORIZATION|SSH_AUTH_SOCK|GIT_CONFIG|GIT_SSH|GIT_ASKPASS'){[Environment]::SetEnvironmentVariable($item.Name,$null,'Process')}}
+          $project=Join-Path $root 'project';$bin=Join-Path $root 'fixture-bin'
+          $sdk=Join-Path $env:ProgramFiles 'dotnet\dotnet.exe'
+          $python='C:\hostedtoolcache\windows\Python\3.12.10\x64\python.exe'
+          $env:DOTNET_CLI_HOME=Join-Path $root 'dotnet-home'
+          $env:USERPROFILE=Join-Path $root 'profile';$env:HOME=$env:USERPROFILE
+          $env:APPDATA=Join-Path $env:USERPROFILE 'AppData\Roaming';$env:LOCALAPPDATA=Join-Path $env:USERPROFILE 'AppData\Local'
+          $env:NUGET_PACKAGES=Join-Path $root 'packages'
+          $env:DOTNET_CLI_TELEMETRY_OPTOUT='1';$env:DOTNET_NOLOGO='1';$env:DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE='true'
+          $env:MSBUILDDISABLENODEREUSE='1'
+          & $python -I (Join-Path $root 'precheck.py') check
+          if ($LASTEXITCODE-ne 0){throw 'QA_PREBUILD_HOLD'}
+          $rules=@()
+          function Block-Program([string]$program){
+            if (!(Test-Path -LiteralPath $program -PathType Leaf) -or ((Get-Item -LiteralPath $program).Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'QA_NET_PROGRAM_HOLD'}
+            if (@(Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object {$_.Enabled-ne 'True'}).Count-ne 0 -or @(Get-NetFirewallProfile -PolicyStore ActiveStore).Count-ne 3) {throw 'QA_NET_PROFILE_HOLD'}
+            $id='KhadimiQA-'+[guid]::NewGuid().ToString('N')
+            $null=New-NetFirewallRule -Name $id -DisplayName $id -Direction Outbound -Action Block -Program $program -Profile Any -Enabled True -ErrorAction Stop
+            $script:rules+= $id
+            $r=Get-NetFirewallRule -PolicyStore ActiveStore -Name $id -ErrorAction Stop
+            $filter=$r|Get-NetFirewallApplicationFilter
+            if ($r.Enabled-ne 'True' -or $r.Direction-ne 'Outbound' -or $r.Action-ne 'Block' -or $r.Profile-ne 'Any' -or $filter.Program -ine $program) {throw 'QA_NET_RULE_HOLD'}
+          }
+          try {
+            Block-Program $sdk
+            Push-Location $project
+            try {
+              if ((& $sdk --version) -cne '10.0.405' -or $LASTEXITCODE-ne 0) {throw 'QA_SDK_HOLD'}
+              $buildHelper=@'
+          """Bounded local compile, fixed args, no private textual logs."""
+          import os,pathlib,re,subprocess,threading,sys
+          def main():
+              root=pathlib.Path(os.environ["QA_ROOT"]);p=root/"project";sdk=pathlib.Path(os.environ["ProgramFiles"])/"dotnet"/"dotnet.exe"
+              args=[str(sdk),"build","Fixture.csproj","--no-restore","--no-incremental","--configuration","Release","--output",str(root/"candidate-build"),"--verbosity","quiet","--tl:off","-p:OutputType=Exe","-p:DisableWinExeOutputInference=true","-p:Version=1.0.8","-p:AssemblyVersion=1.0.8.0","-p:FileVersion=1.0.8.0","-p:UseSharedCompilation=false","-p:BuildInParallel=false","-p:RestoreSources=","-p:RestoreAdditionalProjectSources=","-p:RestoreFallbackFolders="]
+              proc=subprocess.Popen(args,cwd=p,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,shell=False)
+              buf=bytearray();failed=[]
+              def reader():
+                  try:
+                      while True:
+                          b=proc.stdout.read(4096)
+                          if not b:break
+                          if len(buf)+len(b)>1048576:failed.append(True);proc.kill();break
+                          buf.extend(b)
+                  except (OSError,ValueError):failed.append(True)
+              t=threading.Thread(target=reader,daemon=True);t.start()
+              try:
+                  try:rc=proc.wait(timeout=180)
+                  except subprocess.TimeoutExpired:print("QA_COMPILE_TIMEOUT_HOLD");return 1
+                  t.join(timeout=3)
+                  if t.is_alive() or failed:print("QA_COMPILE_OUTPUT_BOUND_HOLD");return 1
+                  if rc:
+                      codes=sorted(set(re.findall(rb"\b(?:CS|MSB|NETSDK|NU)\d{4}\b",buf)))[:20]
+                      print("QA_COMPILE_STOP_CODES="+b",".join(codes).decode("ascii"));return 1
+                  print("QA_COMPILE_PASS");return 0
+              finally:
+                  if proc.poll() is None:
+                      proc.kill()
+                      try:proc.wait(timeout=5)
+                      except subprocess.TimeoutExpired:pass
+                  if not t.is_alive():proc.stdout.close()
+          if __name__=="__main__":
+              try:raise SystemExit(main())
+              except Exception:print("QA_COMPILE_INTERNAL_HOLD");raise SystemExit(1)
+          '@
+              $buildHelper | Set-Content -LiteralPath (Join-Path $root 'build-run.py') -Encoding utf8NoBOM
+              & $python -I (Join-Path $root 'build-run.py')
+              if ($LASTEXITCODE-ne 0){throw 'QA_COMPILE_HOLD'}
+            } finally {Pop-Location}
+            $helperBuild=@'
+          """Bounded separate helper restore and compile; no network sources or inherited env."""
+          import os,pathlib,subprocess,threading,re,sys
+          def fail(code):print(code);return 1
+          def main():
+              root=pathlib.Path(os.environ["QA_ROOT"]);role=os.environ["QA_BUILD_ROLE"]
+              if role not in ("old","helper"):return fail("QA_HELPER_ROLE_HOLD")
+              p=root/(role+"-project")
+              project="OldSyntheticFixture.csproj" if role=="old" else "SyntheticProvisioningFixture.csproj"
+              sdk=pathlib.Path(r"C:\Program Files\dotnet\dotnet.exe")
+              home=root/(role+"-home");profile=root/(role+"-profile")
+              paths={"DOTNET_CLI_HOME":home,"USERPROFILE":profile,"HOME":profile,"APPDATA":profile/"AppData/Roaming","LOCALAPPDATA":profile/"AppData/Local","NUGET_SCRATCH":root/(role+"-scratch"),"NUGET_CREDENTIALPROVIDERS_PATH":root/(role+"-empty"),"NUGET_PACKAGES":root/(role+"-packages"),"NUGET_HTTP_CACHE_PATH":root/(role+"-http-cache"),"NUGET_PLUGINS_CACHE_PATH":root/(role+"-plugin-cache"),"TEMP":root/(role+"-temp"),"TMP":root/(role+"-temp")}
+              for q in set(paths.values()):q.mkdir(parents=True,exist_ok=True)
+              env={k:str(v) for k,v in paths.items()}
+              env.update(SystemRoot=r"C:\Windows",WINDIR=r"C:\Windows",DOTNET_ROOT=str(sdk.parent),DOTNET_ROOT_X64=str(sdk.parent),PATH=str(sdk.parent)+r";C:\Windows\System32",ProgramFiles=r"C:\Program Files",ProgramW6432=r"C:\Program Files",ComSpec=r"C:\Windows\System32\cmd.exe",PROCESSOR_ARCHITECTURE="AMD64",OS="Windows_NT",DOTNET_CLI_TELEMETRY_OPTOUT="1",DOTNET_SKIP_FIRST_TIME_EXPERIENCE="1",DOTNET_NOLOGO="1",DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE="true",MSBUILDDISABLENODEREUSE="1")
+              env["ProgramFiles(x86)"]=r"C:\Program Files (x86)"
+              for n,b in {"global.json":b'{"sdk":{"version":"10.0.405","rollForward":"disable"}}',"NuGet.Config":b'<configuration><packageSources><clear/></packageSources><fallbackPackageFolders><clear/></fallbackPackageFolders></configuration>'}.items():
+                  with (p/n).open("xb") as f:f.write(b)
+              def run(args,stage,timeout):
+                  proc=subprocess.Popen([str(sdk),*args],cwd=p,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,shell=False)
+                  buf=bytearray();bad=[]
+                  def drain():
+                      try:
+                          while True:
+                              b=proc.stdout.read(4096)
+                              if not b:break
+                              if len(buf)+len(b)>1048576:bad.append(True);proc.kill();break
+                              buf.extend(b)
+                      except (OSError,ValueError):bad.append(True)
+                  t=threading.Thread(target=drain,daemon=True);t.start()
+                  try:
+                      try:rc=proc.wait(timeout=timeout)
+                      except subprocess.TimeoutExpired:return fail("QA_HELPER_"+stage+"_TIMEOUT_HOLD")
+                      t.join(timeout=3)
+                      if t.is_alive() or bad:return fail("QA_HELPER_"+stage+"_OUTPUT_HOLD")
+                      if rc:
+                          codes=sorted(set(re.findall(rb"\b(?:CS|MSB|NETSDK|NU)\d{4}\b",buf)))[:10]
+                          print("QA_HELPER_"+stage+"_CODES="+(b",".join(codes).decode("ascii") if codes else "UNCLASSIFIED"))
+                          return 1
+                      if stage=="SDK" and buf.strip()!=b"10.0.405":return fail("QA_HELPER_SDK_HOLD")
+                      return 0
+                  finally:
+                      if proc.poll() is None:
+                          proc.kill()
+                          try:proc.wait(timeout=5)
+                          except subprocess.TimeoutExpired:pass
+                      if not t.is_alive():proc.stdout.close()
+              if run(["--version"],"SDK",15):return 1
+              if run(["restore",project,"--configfile","NuGet.Config","--verbosity","quiet","--tl:off","-p:NuGetAudit=false"],"RESTORE",120):return 1
+              print("QA_"+role.upper()+"_NO_PACKAGE_RESTORE_PASS")
+              if run(["build",project,"--no-restore","--configuration","Release","--output",str(root/(role+"-bin")),"--verbosity","quiet","--tl:off","-warnaserror","-p:UseSharedCompilation=false","-p:RestoreSources=","-p:RestoreAdditionalProjectSources=","-p:RestoreFallbackFolders="],"COMPILE",180):return 1
+              print("QA_"+role.upper()+"_COMPILE_PASS");return 0
+          if __name__=="__main__":
+              try:raise SystemExit(main())
+              except Exception:print("QA_HELPER_INTERNAL_HOLD");raise SystemExit(1)
+          '@
+            $helperBuild | Set-Content -LiteralPath (Join-Path $root 'helper-build.py') -Encoding utf8NoBOM
+            foreach($role in @('old','helper')) {
+              $env:QA_BUILD_ROLE=$role
+              & $python -I (Join-Path $root 'helper-build.py')
+              if ($LASTEXITCODE-ne 0){throw 'QA_HELPER_BUILD_HOLD'}
+            }
+            Remove-Item Env:QA_BUILD_ROLE -ErrorAction Stop
+            $provision=@'
+          import hashlib,json,os,pathlib,re,shutil,subprocess,sys,threading
+          def need(v):
+              if not v:raise ValueError("QA_PROVISION_PREPARE_HOLD")
+          def plain(p):
+              for q in (p,*p.parents):
+                  st=q.lstat();need(not q.is_symlink() and not(getattr(st,"st_file_attributes",0)&1024))
+          def hashfile(p):
+              plain(p);need(p.is_file() and 0<p.stat().st_size<=128*1024*1024)
+              with p.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()
+          def fresh(p):p.mkdir(exist_ok=False);plain(p)
+          def copy(src,dst):
+              h=hashfile(src);need(not dst.exists())
+              with src.open("rb") as i,dst.open("xb") as o:shutil.copyfileobj(i,o)
+              need(hashfile(dst)==h and hashfile(src)==h)
+          def walk(p):
+              plain(p);need(p.is_dir());items=[];todo=[p];total=0
+              while todo:
+                  parent=todo.pop();plain(parent)
+                  for q in parent.iterdir():
+                      plain(q);need(q.is_file() or q.is_dir())
+                      items.append(q);need(len(items)<=240 and len(q.relative_to(p).parts)<=12)
+                      if q.is_dir():todo.append(q)
+                      else:
+                          total+=q.stat().st_size;need(total<=500*1024*1024)
+              return sorted(items,key=lambda q:(len(q.parts),q.as_posix()))
+          def prepare(root):
+              build=root/"candidate-build";old=root/"old-bin";helper=root/"helper-bin"
+              target=root/"fixture-bin";incoming=root/"candidate-input"
+              app="KhadimiRealViewInertFixture.exe";oldapp="OldSyntheticFixture.exe"
+              for q in (build/app,old/oldapp,helper/"OwnedInertViewHelper.exe"):hashfile(q)
+              fresh(target);fresh(incoming)
+              for q in walk(build):
+                  rel=q.relative_to(build);d=target/rel
+                  if q==build/app:copy(q,incoming/app)
+                  elif q.is_dir():fresh(d)
+                  else:copy(q,d)
+              # Preserve the old executable and its own companions.
+              for q in walk(old):
+                  rel=q.relative_to(old);d=target/(app if q==old/oldapp else rel)
+                  if q.is_dir():fresh(d)
+                  else:copy(q,d)
+              data=target/"Data";fresh(data)
+              for name,value in {"conversations.json":"SYNTHETIC_PROBATION_NOT_ACTUAL_CONVERSATIONS","settings.json":"SYNTHETIC_PROBATION_NOT_ACTUAL_SETTINGS","sentinel.fixture":"SYNTHETIC_INERT_VIEW_SENTINEL"}.items():
+                  with (data/name).open("xb") as f:f.write(value.encode("ascii"))
+              need(hashfile(target/app)==hashfile(old/oldapp) and hashfile(incoming/app)==hashfile(build/app) and hashfile(target/app)!=hashfile(incoming/app))
+              need(list(incoming.iterdir())==[incoming/app])
+              print("SYNTHETIC_BINARY_INPUT_PREPARATION_PASS")
+          def clone_builds(root,other):
+              need(root!=other and root.parent==other.parent and re.fullmatch(r"KhadimiRealViewQA-[0-9a-f]{32}",other.name))
+              plain(other);need(other.is_dir() and not list(other.iterdir()))
+              for name in ("candidate-build","old-bin","helper-bin"):
+                  source=root/name;dest=other/name;fresh(dest)
+                  before={q.relative_to(source).as_posix():None if q.is_dir() else hashfile(q) for q in walk(source)}
+                  for q in walk(source):
+                      dst=dest/q.relative_to(source)
+                      if q.is_dir():fresh(dst)
+                      else:copy(q,dst)
+                  after={q.relative_to(dest).as_posix():None if q.is_dir() else hashfile(q) for q in walk(dest)}
+                  need(before==after and before=={q.relative_to(source).as_posix():None if q.is_dir() else hashfile(q) for q in walk(source)})
+              print("RESTART_SECOND_ROOT_EXACT_BUILD_COPY_PASS")
+          if __name__=="__main__":
+              try:
+                  root=pathlib.Path(os.environ["QA_ROOT"]);other=pathlib.Path(os.environ["QA_RESTART_ROOT"]);plain(root)
+                  need(root.parent==pathlib.Path(os.environ["RUNNER_TEMP"]) and re.fullmatch(r"KhadimiRealViewQA-[0-9a-f]{32}",root.name))
+                  need(sys.argv[1:]==["prepare-both"])
+                  clone_builds(root,other);prepare(root);prepare(other)
+              except Exception:print("QA_RESTART_PREPARE_HOLD");raise SystemExit(1)
+          '@
+            $other=Join-Path $env:RUNNER_TEMP ('KhadimiRealViewQA-' + [Guid]::NewGuid().ToString('N'))
+            if ($other -ceq $root -or (Test-Path -LiteralPath $other)) {throw 'QA_RESTART_ROOT_HOLD'}
+            New-Item -ItemType Directory -Path $other -ErrorAction Stop | Out-Null
+            $env:QA_RESTART_ROOT=$other
+            [IO.File]::AppendAllText($env:GITHUB_ENV,"QA_RESTART_ROOT=$other`n")
+            $provision|Set-Content -LiteralPath (Join-Path $root 'provision.py') -Encoding utf8NoBOM
+            & $python -I (Join-Path $root 'provision.py') prepare-both
+            if ($LASTEXITCODE-ne 0){throw 'QA_RESTART_PREPARE_HOLD'}
+            foreach($caseRoot in @($root,$other)){
+              foreach($relative in @('candidate-build\KhadimiRealViewInertFixture.exe','old-bin\OldSyntheticFixture.exe','candidate-input\KhadimiRealViewInertFixture.exe','fixture-bin\KhadimiRealViewInertFixture.exe','helper-bin\OwnedInertViewHelper.exe')){Block-Program (Join-Path $caseRoot $relative)}
+            }
+            Block-Program $python
+            Write-Host 'FIXTURE_OUTBOUND_FIREWALL_RULE_VERIFIED'
+            $supervisor=Join-Path $root 'supervisor\restart-supervisor.py'
+            if (!(Test-Path -LiteralPath $supervisor -PathType Leaf) -or ((Get-Item -LiteralPath $supervisor).Attributes -band [IO.FileAttributes]::ReparsePoint) -or (Get-Item -LiteralPath $supervisor).Length-ne 7646 -or (Get-FileHash -LiteralPath $supervisor -Algorithm SHA256).Hash.ToLowerInvariant()-cne 'eebc9e2d4797eb89d14883fb6dd0194aeb060f8b3d969b6044e2364af37c824c') {throw 'QA_RESTART_SUPERVISOR_PIN_HOLD'}
+            $mode='SWAPPED'
+            $expected=@('RESTART_SUPERVISOR_OWNED_PROCESS_INTERRUPTED_SWAPPED_PASS','SYNTHETIC_PROVISION_RESTART_SIGNED_ANCHOR_LINEAGE_AND_EXACT_NATIVE_PINS_PASS','SYNTHETIC_PROVISION_RESTART_INDEPENDENT_ROLLBACK_OLD_BYTES_DATA_PASS','RESTART_RECOVERY_PASS_NO_COMMIT_NO_APP_LAUNCH_NO_PRODUCTION_AUTHORITY','RESTART_SUPERVISOR_EXACT_FINAL_SWAPPED_PASS')
+            $lines=@(& $python -I $supervisor $mode 2>$null)
+            if ($LASTEXITCODE-ne 0 -or ($lines -join "`n") -cne ($expected -join "`n")) {throw 'QA_RESTART_SWAPPED_HOLD'}
+            foreach($line in $expected){Write-Host $line}
+            $env:QA_ROOT=$other
+            $mode='INTENT'
+            $expected=@('RESTART_SUPERVISOR_OWNED_PROCESS_INTERRUPTED_INTENT_PASS','SYNTHETIC_PROVISION_RESTART_SIGNED_ANCHOR_LINEAGE_AND_EXACT_NATIVE_PINS_PASS','RESTART_ROLLBACK_INTENT_HOLD_NO_RETRY','RESTART_SUPERVISOR_EXACT_FINAL_INTENT_PASS')
+            $lines=@(& $python -I $supervisor $mode 2>$null)
+            if ($LASTEXITCODE-ne 0 -or ($lines -join "`n") -cne ($expected -join "`n")) {throw 'QA_RESTART_INTENT_HOLD'}
+            foreach($line in $expected){Write-Host $line}
+            $env:QA_ROOT=$root
+            Write-Host 'NO_GLOBAL_EGRESS_ISOLATION_CLAIM_NO_APP_LAUNCH_NO_NORMAL_MODE_NO_RELEASE'
+          } finally {
+            foreach($id in $rules){Remove-NetFirewallRule -Name $id -ErrorAction Stop}
+          }
+      - name: Remove disposable private QA working directory
+        if: always()
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($ownedRoot in @($env:QA_ROOT,$env:QA_RESTART_ROOT)) {
+            if (!$ownedRoot) {continue}
+            $root=[IO.Path]::GetFullPath($ownedRoot)
+            if ([IO.Path]::GetDirectoryName($root) -cne [IO.Path]::GetFullPath($env:RUNNER_TEMP) -or [IO.Path]::GetFileName($root) -cnotmatch '^KhadimiRealViewQA-[0-9a-f]{32}$') {throw 'QA_CLEANUP_PATH_HOLD'}
+            if (Test-Path -LiteralPath $root) {if ((Get-Item -LiteralPath $root).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'QA_CLEANUP_PATH_HOLD'};Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop}
+          }
