@@ -31,6 +31,15 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_DEBUG -eq '1' -or $env:QA_SOURCE_COMMIT -cnotmatch '^[0-9a-f]{40}$' -or $env:QA_SOURCE_COMMIT -ceq ('0'*40) -or $env:QA_SOURCE_TREE -cnotmatch '^[0-9a-f]{40}$' -or $env:QA_SOURCE_TREE -ceq ('0'*40)) {throw 'QA_SCOPE_HOLD'}
+          function Test-ProcessEnvAbsent([string]$name){
+            return ($null-eq [Environment]::GetEnvironmentVariable($name,'Process') -and @([Environment]::GetEnvironmentVariables('Process').Keys | Where-Object {([string]$_) -ieq $name}).Count-eq 0)
+          }
+          function Remove-ProcessEnvExact([string]$name){
+            foreach($key in @([Environment]::GetEnvironmentVariables('Process').Keys | Where-Object {([string]$_) -ieq $name})){
+              Remove-Item -LiteralPath ('Env:'+([string]$key)) -ErrorAction Stop
+            }
+            if (!(Test-ProcessEnvAbsent $name)){throw 'QA_PROCESS_ENV_REMOVE_HOLD'}
+          }
           $ProgressPreference = 'SilentlyContinue'
           $env:DOTNET_NOLOGO = '1'
           $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
@@ -105,7 +114,7 @@ jobs:
             }
             $env:PATH = $pathDirs -join ';'
             foreach ($name in @('NUGET_PLUGIN_PATHS','NUGET_NETCORE_PLUGIN_PATHS','NUGET_NETFX_PLUGIN_PATHS','NUGET_CREDENTIALPROVIDERS_PATH')) {
-              [Environment]::SetEnvironmentVariable($name, $null, 'Process')
+              Remove-ProcessEnvExact $name
             }
             $env:DOTNET_CLI_HOME = Join-Path $root 'dotnet-home'
             $env:USERPROFILE = Join-Path $root 'profile'
@@ -120,9 +129,9 @@ jobs:
             $env:RestoreFallbackFolders = ''
             # Remove inherited GitHub service credentials from this step's child environment.
             # Do not log credential names or values. Nothing is changed on the runner service itself.
-            foreach ($item in (Get-ChildItem Env:)) {
+            foreach ($item in @(Get-ChildItem Env:)) {
               if ($item.Name -match 'TOKEN|SECRET|PASSWORD|PRIVATE_KEY|CREDENTIAL|API_KEY|AUTHORIZATION' -and $item.Name -ne 'NUGET_CREDENTIALPROVIDERS_PATH') {
-                [Environment]::SetEnvironmentVariable($item.Name, $null, 'Process')
+                Remove-ProcessEnvExact $item.Name
               }
             }
             $py = @'
@@ -571,6 +580,15 @@ jobs:
           QA_READ_KEY: ${{ secrets.KHADIMI_SOURCE_READ_KEY }}
         run: |
           $ErrorActionPreference='Stop'
+          function Test-ProcessEnvAbsent([string]$name){
+            return ($null-eq [Environment]::GetEnvironmentVariable($name,'Process') -and @([Environment]::GetEnvironmentVariables('Process').Keys | Where-Object {([string]$_) -ieq $name}).Count-eq 0)
+          }
+          function Remove-ProcessEnvExact([string]$name){
+            foreach($key in @([Environment]::GetEnvironmentVariables('Process').Keys | Where-Object {([string]$_) -ieq $name})){
+              Remove-Item -LiteralPath ('Env:'+([string]$key)) -ErrorAction Stop
+            }
+            if (!(Test-ProcessEnvAbsent $name)){throw 'QA_PROCESS_ENV_REMOVE_HOLD'}
+          }
           $root=[IO.Path]::GetFullPath($env:QA_ROOT)
           if ($env:RUNNER_DEBUG -eq '1' -or [IO.Path]::GetDirectoryName($root) -cne [IO.Path]::GetFullPath($env:RUNNER_TEMP) -or [IO.Path]::GetFileName($root) -cnotmatch '^KhadimiEmbeddedBootstrapQA-[0-9a-f]{32}$') {throw 'QA_SCOPE_HOLD'}
           if ($env:QA_PACK_TREE_SHA -cnotmatch '^[0-9a-f]{64}$' -or (Get-FileHash -LiteralPath (Join-Path $root 'pack-tree.json') -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:QA_PACK_TREE_SHA) {throw 'QA_PACK_TREE_HOLD'}
@@ -579,7 +597,7 @@ jobs:
           $known=Join-Path $credentialDir 'known_hosts'
           try {
             $secret=$env:QA_READ_KEY
-            Remove-Item Env:QA_READ_KEY -ErrorAction Stop
+            Remove-ProcessEnvExact 'QA_READ_KEY'
             if ([string]::IsNullOrWhiteSpace($secret) -or $secret.Length -gt 16384 -or !$secret.StartsWith('-----BEGIN OPENSSH PRIVATE KEY-----')) {throw 'QA_SOURCE_CREDENTIAL_HOLD'}
             $null=New-Item -ItemType Directory -Path $credentialDir -ErrorAction Stop
             $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
@@ -597,7 +615,7 @@ jobs:
             $ssh='C:\Windows\System32\OpenSSH\ssh.exe'
             $python='C:\hostedtoolcache\windows\Python\3.12.10\x64\python.exe'
             foreach($exe in @($ssh,$python)) {if (!(Test-Path -LiteralPath $exe -PathType Leaf) -or ((Get-Item -LiteralPath $exe).Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'QA_SOURCE_TOOL_HOLD'}}
-            foreach($item in Get-ChildItem Env:) {if ($item.Name -match 'TOKEN|SECRET|PASSWORD|PRIVATE_KEY|CREDENTIAL|API_KEY|AUTHORIZATION|SSH_AUTH_SOCK|GIT_CONFIG|GIT_SSH|GIT_ASKPASS'){[Environment]::SetEnvironmentVariable($item.Name,$null,'Process')}}
+            foreach($item in @(Get-ChildItem Env:)) {if ($item.Name -match 'TOKEN|SECRET|PASSWORD|PRIVATE_KEY|CREDENTIAL|API_KEY|AUTHORIZATION|SSH_AUTH_SOCK|GIT_CONFIG|GIT_SSH|GIT_ASKPASS'){Remove-ProcessEnvExact $item.Name}}
             $env:GIT_SSH_COMMAND='"'+$ssh.Replace('\','/')+'" -F none -i "'+$key.Replace('\','/')+'" -o UserKnownHostsFile="'+$known.Replace('\','/')+'" -o GlobalKnownHostsFile=NUL -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 -o IdentitiesOnly=yes -o BatchMode=yes -o ForwardAgent=no -o ClearAllForwardings=yes -o ConnectTimeout=15'
             $helper=@'
           """Private source materialization. No private filenames or bytes on stdout/stderr."""
@@ -725,11 +743,14 @@ jobs:
             if ($LASTEXITCODE -ne 0) {throw 'QA_SOURCE_IMPORT_HOLD'}
           } finally {
             $secret=$null
-            Remove-Item Env:GIT_SSH_COMMAND -ErrorAction SilentlyContinue
-            Remove-Item Env:QA_READ_KEY -ErrorAction SilentlyContinue
-            foreach($file in @($key,$known)) {if (Test-Path -LiteralPath $file) {Remove-Item -LiteralPath $file -Force -ErrorAction Stop}}
-            if (Test-Path -LiteralPath $credentialDir) {Remove-Item -LiteralPath $credentialDir -ErrorAction Stop}
-            if ((Test-Path -LiteralPath $key) -or (Test-Path -LiteralPath $credentialDir)) {throw 'QA_SOURCE_CREDENTIAL_CLEANUP_HOLD'}
+            try {
+              Remove-ProcessEnvExact 'GIT_SSH_COMMAND'
+              Remove-ProcessEnvExact 'QA_READ_KEY'
+            } finally {
+              foreach($file in @($key,$known)) {if (Test-Path -LiteralPath $file) {Remove-Item -LiteralPath $file -Force -ErrorAction Stop}}
+              if (Test-Path -LiteralPath $credentialDir) {Remove-Item -LiteralPath $credentialDir -ErrorAction Stop}
+              if ((Test-Path -LiteralPath $key) -or (Test-Path -LiteralPath $credentialDir)) {throw 'QA_SOURCE_CREDENTIAL_CLEANUP_HOLD'}
+            }
           }
           $objects=[IO.Path]::GetFullPath((Join-Path $root 'source-objects'))
           if ([IO.Path]::GetDirectoryName($objects) -cne $root -or [IO.Path]::GetFileName($objects) -cne 'source-objects' -or !(Test-Path -LiteralPath $objects -PathType Container)) {throw 'QA_SOURCE_OBJECT_CLEANUP_HOLD'}
@@ -744,10 +765,34 @@ jobs:
           if ($env:RUNNER_DEBUG -eq '1' -or [IO.Path]::GetDirectoryName($root) -cne [IO.Path]::GetFullPath($env:RUNNER_TEMP) -or [IO.Path]::GetFileName($root) -cnotmatch '^KhadimiEmbeddedBootstrapQA-[0-9a-f]{32}$' -or (Test-Path -LiteralPath (Join-Path $root 'source-auth')) -or (Test-Path -LiteralPath (Join-Path $root 'source-objects'))) {throw 'QA_SCOPE_HOLD'}
           $sdk='C:\Program Files\dotnet\dotnet.exe'
           $python='C:\hostedtoolcache\windows\Python\3.12.10\x64\python.exe'
-          foreach($item in Get-ChildItem Env:) {if ($item.Name -match 'TOKEN|SECRET|PASSWORD|PRIVATE_KEY|CREDENTIAL|API_KEY|AUTHORIZATION|SSH_AUTH_SOCK|GIT_CONFIG|GIT_SSH|GIT_ASKPASS'){[Environment]::SetEnvironmentVariable($item.Name,$null,'Process')}}
+          # PowerShell 7.5/.NET 9+ can coerce $null into a retained empty
+          # string in SetEnvironmentVariable. Use the process Env provider,
+          # followed by two independent absence checks; empty is not absent.
+          function Test-ProcessEnvAbsent([string]$name){
+            return ($null-eq [Environment]::GetEnvironmentVariable($name,'Process') -and @([Environment]::GetEnvironmentVariables('Process').Keys | Where-Object {([string]$_) -ieq $name}).Count-eq 0)
+          }
+          function Remove-ProcessEnvExact([string]$name){
+            foreach($key in @([Environment]::GetEnvironmentVariables('Process').Keys | Where-Object {([string]$_) -ieq $name})){
+              Remove-Item -LiteralPath ('Env:'+([string]$key)) -ErrorAction Stop
+            }
+            if (!(Test-ProcessEnvAbsent $name)){throw 'QA_PROCESS_ENV_REMOVE_HOLD'}
+          }
+          # Harmless same-host control, independent from inherited credentials.
+          $probe='KHADIMI_QA_ENV_REMOVE_'+[guid]::NewGuid().ToString('N')
+          if (!(Test-ProcessEnvAbsent $probe)){throw 'QA_PROCESS_ENV_PROBE_HOLD'}
+          try {
+            [Environment]::SetEnvironmentVariable($probe,'nonempty-control','Process')
+            if ((Test-ProcessEnvAbsent $probe)){throw 'QA_PROCESS_ENV_PROBE_HOLD'}
+            Remove-ProcessEnvExact $probe
+            [Environment]::SetEnvironmentVariable($probe,'','Process')
+            # Older .NET removes empty values; newer preserves them. Both must end absent.
+            Remove-ProcessEnvExact $probe
+            Write-Host 'QA_PROCESS_ENV_LITERAL_REMOVE_CONTROL_PASS'
+          } finally {Remove-ProcessEnvExact $probe}
+          foreach($item in @(Get-ChildItem Env:)) {if ($item.Name -match 'TOKEN|SECRET|PASSWORD|PRIVATE_KEY|CREDENTIAL|API_KEY|AUTHORIZATION|SSH_AUTH_SOCK|GIT_CONFIG|GIT_SSH|GIT_ASKPASS'){Remove-ProcessEnvExact $item.Name}}
           # Each GitHub step has a fresh process; preflight scrub is not inherited.
           foreach ($name in @('NUGET_PLUGIN_PATHS','NUGET_NETCORE_PLUGIN_PATHS','NUGET_NETFX_PLUGIN_PATHS','NUGET_CREDENTIALPROVIDERS_PATH')) {
-            [Environment]::SetEnvironmentVariable($name,$null,'Process')
+            Remove-ProcessEnvExact $name
           }
           $env:DOTNET_ROOT='C:\Program Files\dotnet';$env:DOTNET_ROOT_X64=$env:DOTNET_ROOT
           $env:PATH=$env:DOTNET_ROOT+';C:\Windows\System32'
@@ -843,7 +888,7 @@ jobs:
           $guard | Set-Content -LiteralPath (Join-Path $root 'build-guard.py') -Encoding utf8NoBOM
           function Assert-OfflineDiscovery {
             foreach($name in @('NUGET_PLUGIN_PATHS','NUGET_NETCORE_PLUGIN_PATHS','NUGET_NETFX_PLUGIN_PATHS')){
-              if ($null-ne [Environment]::GetEnvironmentVariable($name,'Process')) {throw 'QA_PLUGIN_ENV_HOLD'}
+              if (!(Test-ProcessEnvAbsent $name)) {throw 'QA_PLUGIN_ENV_HOLD'}
             }
             foreach($dir in @($env:NUGET_CREDENTIALPROVIDERS_PATH,(Join-Path $env:USERPROFILE '.nuget\plugins'),(Join-Path $env:LOCALAPPDATA 'NuGet\CredentialProviders'))){
               if (Test-Path -LiteralPath $dir){
