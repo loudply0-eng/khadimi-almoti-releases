@@ -767,6 +767,74 @@ jobs:
             try {
               if ((& $sdk --version) -cne '10.0.405' -or $LASTEXITCODE-ne 0) {throw 'QA_SDK_HOLD'}
               $buildHelper=@'
+          """Offline diagnostic receipt proposal. No source names, text or messages emitted."""
+          import json,re,pathlib,hashlib
+          MAX_OUTPUT=1_048_576
+          MAX_RESULTS=20
+          LOCATION=re.compile(r"^([^\r\n(]+)\(([0-9]{1,6}),([0-9]{1,5})(?:,[0-9]{1,6},[0-9]{1,5})?\)\s*:\s*error\s+(CS1061)\s*:",re.ASCII)
+          CODE=re.compile(r"\berror\s+(CS1061)\s*:",re.ASCII)
+          MANIFEST_SHA="5f1b23f6f52c0389a0a0ef0b6e2e5e94f8cb9eb2a430dd15e9861cc5a0ac1960"
+
+          def locations(raw, project, manifest_bytes):
+              """Fixed indexed location markers, never raw strings from compiler."""
+              if type(raw) is not bytes or len(raw)>MAX_OUTPUT:
+                  raise ValueError("QA_COMPILE_LOCATION_HOLD")
+              if len(manifest_bytes)!=8918 or hashlib.sha256(manifest_bytes).hexdigest()!=MANIFEST_SHA:
+                  raise ValueError("QA_COMPILE_LOCATION_HOLD")
+              manifest=json.loads(manifest_bytes)
+              entries=manifest["entries"]
+              if len(entries)!=39:
+                  raise ValueError("QA_COMPILE_LOCATION_HOLD")
+              project=pathlib.PureWindowsPath(project)
+              if not project.is_absolute():
+                  raise ValueError("QA_COMPILE_LOCATION_HOLD")
+              paths={}
+              for i,e in enumerate(entries,1):
+                  if e["scope"]=="compile":
+                      path=project.joinpath(*e["path"].split("/"))
+                      if path in paths:
+                          raise ValueError("QA_COMPILE_LOCATION_HOLD")
+                      paths[path]=(i,e["size"])
+              if len(paths)!=37:
+                  raise ValueError("QA_COMPILE_LOCATION_HOLD")
+              found=set()
+              unmapped=set()
+              generated=set()
+              for line in raw.decode("utf-8",errors="replace").splitlines():
+                  # No diagnostic message processing; only fixed code and location syntax.
+                  m=LOCATION.match(line.strip())
+                  if not m:
+                      hit=CODE.search(line)
+                      if hit:
+                          unmapped.add(hit[1])
+                      continue
+                  file_text,l,c,code=m.groups()
+                  if "\x00" in file_text or any(s in (".","..") for s in re.split(r"[/\\]",file_text)):
+                      unmapped.add(code);continue
+                  path=pathlib.PureWindowsPath(file_text)
+                  if not path.is_absolute():path=project/path
+                  ln,col=int(l),int(c)
+                  actual=paths.get(path)
+                  if actual and 1<=ln<=min(actual[1],100_000) and 1<=col<=4096:
+                      found.add((code,actual[0],ln,col));continue
+                  try:rel=path.relative_to(project)
+                  except ValueError:rel=None
+                  if rel is not None and len(rel.parts)>1 and rel.parts[0].lower()=="obj" and rel.suffix.lower()==".cs":
+                      # Never emit generated path/line or name.
+                      generated.add(code)
+                  else:
+                      unmapped.add(code)
+              markers=[]
+              for code,i,ln,col in sorted(found):
+                  markers.append(f"QA_COMPILE_LOC={code}:FILE_{i:03d}:L{ln}:C{col}")
+              for code in sorted(generated):
+                  markers.append(f"QA_COMPILE_LOC={code}:GENERATED")
+              for code in sorted(unmapped):
+                  markers.append(f"QA_COMPILE_LOC={code}:UNMAPPED")
+              if len(markers)>MAX_RESULTS:
+                  markers=markers[:MAX_RESULTS-1]+["QA_COMPILE_LOCATION_LIMIT_HOLD"]
+              return markers
+
           """Bounded local compile, fixed args, no private textual logs."""
           import os,pathlib,re,subprocess,threading,sys
           def main():
@@ -790,7 +858,19 @@ jobs:
                   if t.is_alive() or failed:print("QA_COMPILE_OUTPUT_BOUND_HOLD");return 1
                   if rc:
                       codes=sorted(set(re.findall(rb"\b(?:CS|MSB|NETSDK|NU)\d{4}\b",buf)))[:20]
-                      print("QA_COMPILE_STOP_CODES="+b",".join(codes).decode("ascii"));return 1
+                      print("QA_COMPILE_STOP_CODES="+b",".join(codes).decode("ascii"))
+                      if b"CS1061" in codes:
+                          try:
+                              with (root/"provenance/private-manifest.json").open("rb") as f:
+                                  mb=f.read(8919)
+                              marks=locations(bytes(buf),str(p),mb)
+                              fixed=re.compile(r"QA_COMPILE_LOC=CS1061:(?:FILE_[0-9]{3}:L[0-9]{1,6}:C[0-9]{1,5}|GENERATED|UNMAPPED)|QA_COMPILE_LOCATION_LIMIT_HOLD")
+                              if not marks or len(marks)>20 or any(fixed.fullmatch(x) is None for x in marks):
+                                  raise ValueError("QA_COMPILE_LOCATION_HOLD")
+                              for mark in marks:print(mark)
+                          except Exception:
+                              print("QA_COMPILE_LOCATION_HOLD")
+                      return 1
                   print("QA_COMPILE_PASS");return 0
               finally:
                   if proc.poll() is None:
