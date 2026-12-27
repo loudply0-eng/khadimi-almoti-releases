@@ -443,13 +443,36 @@ jobs:
                   need(nk in expected and nk not in seen and type(spec) is dict and spec.get("type")=="package","ASSETS_LIBRARY_HOLD");seen.add(nk)
                   k=expected[nk];need(canonical512(spec.get("sha512"),"ASSETS_LIBRARY_HASH_HOLD")==plans[k],"ASSETS_LIBRARY_HASH_HOLD");roles[k].add("assets-library")
               need(seen==set(expected),"ASSETS_LIBRARY_SET_HOLD")
-              targets=assets["targets"];need(set(targets)=={TFM,TFM+"/win-x64"},"ASSETS_RID_HOLD")
+              # NuGet assets format v4 (.NET SDK >=10.0.300) pivots by project
+              # targetAlias, while v3 uses the full normalized framework key.
+              # The recovered packages.lock.json remains unchanged.
+              targets=assets["targets"]
+              alias="net10.0-windows"
+              av=assets.get("version")
+              expected_tfm={3:TFM,4:alias}.get(av) if type(av) is int else None
+              if expected_tfm is None or set(targets)!={expected_tfm,expected_tfm+"/win-x64"}:
+                  print("ASSETS_RID_VERSION_"+({3:"3",4:"4"}.get(av,"OTHER") if type(av) is int else "OTHER"))
+                  print("ASSETS_RID_COUNT_"+(str(len(targets)) if len(targets)<=2 else "MORE"))
+                  for key,label in ((TFM,"NORMALIZED"),(TFM+"/win-x64","NORMALIZED_RID"),(alias,"ALIAS"),(alias+"/win-x64","ALIAS_RID")):
+                      if key in targets:print("ASSETS_RID_HAS_"+label)
+                  raise Hold("ASSETS_RID_HOLD")
+              print("ASSETS_EXACT_RID_SCHEMA_"+str(av)+"_PASS")
               for graph in targets.values():
                   need(type(graph) is dict and {n.lower() for n in graph}==seen and len(graph)==len(seen),"ASSETS_TARGET_SET_HOLD")
                   for name,spec in graph.items():
                       need(name in libs and type(spec) is dict and spec.get("type")=="package","ASSETS_TARGET_HOLD")
-              frameworks=assets["project"].get("frameworks");need(type(frameworks) is dict and set(frameworks)=={TFM},"ASSETS_FRAMEWORK_HOLD")
-              framework=frameworks[TFM];need(type(framework) is dict,"ASSETS_FRAMEWORK_HOLD")
+              frameworks=assets["project"].get("frameworks")
+              if type(frameworks) is not dict or set(frameworks)!={expected_tfm}:
+                  print("ASSETS_FRAMEWORK_COUNT_"+(str(len(frameworks)) if type(frameworks) is dict and len(frameworks)<=2 else "OTHER"))
+                  if type(frameworks) is dict:
+                      if TFM in frameworks:print("ASSETS_FRAMEWORK_HAS_NORMALIZED")
+                      if alias in frameworks:print("ASSETS_FRAMEWORK_HAS_ALIAS")
+                  raise Hold("ASSETS_FRAMEWORK_HOLD")
+              framework=frameworks[expected_tfm];need(type(framework) is dict,"ASSETS_FRAMEWORK_HOLD")
+              if av==4:
+                  need(framework.get("framework")==TFM and framework.get("targetAlias")==alias,"ASSETS_FRAMEWORK_ALIAS_BINDING_HOLD")
+              else:
+                  need(framework.get("framework",TFM)==TFM and framework.get("targetAlias",alias)==alias,"ASSETS_FRAMEWORK_ALIAS_BINDING_HOLD")
               downloads=framework.get("downloadDependencies",[]);need(type(downloads) is list and len(downloads)<=5,"ASSETS_DOWNLOADS_HOLD");seen=set()
               optional={"microsoft.netcore.app.host.win-x64","microsoft.windowsdesktop.app.ref"}
               required={"microsoft.aspnetcore.app.runtime.win-x64","microsoft.netcore.app.runtime.win-x64","microsoft.windowsdesktop.app.runtime.win-x64"}
