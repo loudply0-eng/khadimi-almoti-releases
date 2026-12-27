@@ -77,6 +77,23 @@ jobs:
             $si.Environment['NUGET_PACKAGES']=(Join-Path $qa 'packages')
             $si.Environment['NUGET_HTTP_CACHE_PATH']=(Join-Path $qa 'http-cache')
             $si.Environment['NUGET_PLUGINS_CACHE_PATH']=(Join-Path $qa 'plugin-cache')
+            # Explicit noncredential system fundamentals only; no inherited environment.
+            $si.Environment['ProgramFiles']='C:\Program Files'
+            $si.Environment['ProgramFiles(x86)']='C:\Program Files (x86)'
+            $si.Environment['ProgramW6432']='C:\Program Files'
+            $si.Environment['ComSpec']=(Join-Path $si.Environment['SystemRoot'] 'System32\cmd.exe')
+            $si.Environment['PROCESSOR_ARCHITECTURE']='AMD64'
+            $si.Environment['OS']='Windows_NT'
+            $si.Environment['DOTNET_CLI_HOME']=(Join-Path $qa 'dotnet-home')
+            $si.Environment['USERPROFILE']=(Join-Path $qa 'profile')
+            $si.Environment['HOME']=$si.Environment['USERPROFILE']
+            $si.Environment['APPDATA']=(Join-Path $qa 'profile\AppData\Roaming')
+            $si.Environment['LOCALAPPDATA']=(Join-Path $qa 'profile\AppData\Local')
+            $si.Environment['NUGET_SCRATCH']=(Join-Path $qa 'scratch')
+            $si.Environment['NUGET_CREDENTIALPROVIDERS_PATH']=(Join-Path $qa 'empty')
+            foreach ($d in @('dotnet-home','profile','profile\AppData\Roaming','profile\AppData\Local','scratch','empty')) {
+                [void][IO.Directory]::CreateDirectory((Join-Path $qa $d))
+            }
             foreach ($a in $Arguments){$si.ArgumentList.Add($a)}
             $p=[Diagnostics.Process]::new();$p.StartInfo=$si
             try {
@@ -105,7 +122,7 @@ jobs:
             [IO.File]::WriteAllText((Join-Path $qa 'NuGet.Config'),'<configuration><packageSources><clear/></packageSources><fallbackPackageFolders><clear/></fallbackPackageFolders></configuration>')
             $version=Run-Exact $sdk @('--version') 15000
             if ($version.Code -ne 0 -or $version.Out.Trim() -cne '10.0.405') {throw 'QA_SDK_HOLD'}
-            $restore=Run-Exact $sdk @('restore','OwnedProcessQa.csproj','--configfile','NuGet.Config','--verbosity','quiet','-p:NuGetAudit=false') 120000
+            $restore=Run-Exact $sdk @('restore','OwnedProcessQa.csproj','--configfile','NuGet.Config','--verbosity','quiet','--tl:off','-p:NuGetAudit=false') 120000
             if ($restore.Code -ne 0) {
               # Emit bounded public tool error IDs only, never raw messages, paths, or environment.
               $codes=@([regex]::Matches(($restore.Out+"`n"+$restore.Err),'(?m)\berror[ \t]+((?:NU|NETSDK|MSB)[0-9]{4})[ \t]*:') | ForEach-Object {$_.Groups[1].Value} | Sort-Object -Unique | Select-Object -First 8)
@@ -113,7 +130,7 @@ jobs:
               else {Write-Host 'QA_RESTORE_CODES=UNCLASSIFIED'}
               throw 'QA_RESTORE_HOLD'
             }
-            $build=Run-Exact $sdk @('build','OwnedProcessQa.csproj','-c','Release','--no-restore','--verbosity','quiet','-warnaserror','-p:UseSharedCompilation=false') 120000
+            $build=Run-Exact $sdk @('build','OwnedProcessQa.csproj','-c','Release','--no-restore','--verbosity','quiet','--tl:off','-warnaserror','-p:UseSharedCompilation=false') 120000
             if ($build.Code -ne 0) {
               $codes=@([regex]::Matches(($build.Out+$build.Err),'\b(?:CS|NETSDK|MSB)\d{4}\b') | ForEach-Object {$_.Value} | Sort-Object -Unique | Select-Object -First 10)
               if ($codes.Count -gt 0){Write-Host ('QA_BUILD_CODES='+($codes -join ','))}
