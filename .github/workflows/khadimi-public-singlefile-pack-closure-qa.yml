@@ -377,6 +377,13 @@ jobs:
               exact_path(sdk,"SDK_PATH_HOLD")
               props=sdk.parent/"sdk/10.0.405/Microsoft.NETCoreSdk.BundledVersions.props"
               raw=bounded_file(props,1_000_000,"SDK_METADATA_HOLD");doc=ET.fromstring(raw)
+              # Exact official SDK10.0.405 offline-cache target from pinned
+              # distribution. Only native CRLF vs LF spelling is normalized;
+              # raw hash is retained in all three SDK snapshots.
+              offline=sdk.parent/"sdk/10.0.405/Sdks/Microsoft.NET.Sdk/targets/Microsoft.NET.NuGetOfflineCache.targets"
+              offline_raw=bounded_file(offline,65536,"SDK_OFFLINE_CACHE_TARGET_HOLD")
+              offline_canonical=offline_raw.replace(b"\r\n",b"\n")
+              need(hashlib.sha256(offline_canonical).hexdigest()=="9f30b51d8a0ebbee598e96c869ae29f7fd8b4d3b66b0ad6a98ad2bbe7893013b","SDK_OFFLINE_CACHE_TARGET_HOLD")
               defs=[n.attrib for n in doc.iter() if n.tag.endswith("KnownFrameworkReference") and n.attrib.get("TargetFramework")=="net10.0" and n.attrib.get("Include") in ("Microsoft.NETCore.App","Microsoft.WindowsDesktop.App","Microsoft.AspNetCore.App")]
               host=[n.attrib for n in doc.iter() if n.tag.endswith("KnownAppHostPack") and n.attrib.get("TargetFramework")=="net10.0" and n.attrib.get("Include")=="Microsoft.NETCore.App"]
               link=[n.attrib for n in doc.iter() if n.tag.endswith("KnownILLinkPack") and n.attrib.get("TargetFramework")=="net10.0" and n.attrib.get("Include")=="Microsoft.NET.ILLink.Tasks"]
@@ -392,7 +399,7 @@ jobs:
               if hostroot.parent.parent.parent.exists():
                   for leaf in ("apphost.exe","singlefilehost.exe"):
                       need((hostroot/leaf).is_file(),"SDK_APPHOST_BINARY_HOLD");exact_path(hostroot/leaf,"SDK_APPHOST_BINARY_HOLD")
-              return {"sdk":"10.0.405","rid":"win-x64","runtime":VERSION,"bundledPropsSha256":hashlib.sha256(raw).hexdigest(),"installed":installed}
+              return {"sdk":"10.0.405","rid":"win-x64","runtime":VERSION,"bundledPropsSha256":hashlib.sha256(raw).hexdigest(),"offlineCacheTargetSha256":hashlib.sha256(offline_raw).hexdigest(),"installed":installed}
           def planned_graph(lock,assets):
               need(type(lock) is dict and set(lock)=={"version","dependencies"} and type(lock["version"]) is int and lock["version"] in (1,2),"LOCK_SCHEMA_HOLD")
               dep=lock["dependencies"];need(type(dep) is dict and 1<=len(dep)<=2 and set(dep)<={"net10.0","net10.0/win-x64"},"LOCK_FRAMEWORK_GRAPH_HOLD")
@@ -539,7 +546,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'SDK_PRE_RESTORE_SNAPSHOT_REFUSED' }
             $snapshotFile=Join-Path $root 'sdk-pre-restore.json'
             $env:SDK_PRE_RESTORE_SHA=(Get-FileHash -LiteralPath $snapshotFile -Algorithm SHA256).Hash.ToLowerInvariant()
-            & $sdk restore Fixture.csproj --configfile NuGet.Config --source https://api.nuget.org/v3/index.json --packages $env:NUGET_PACKAGES --use-lock-file --no-http-cache --disable-parallel --verbosity quiet --tl:off '-p:RestoreAdditionalProjectSources=' '-p:RestoreFallbackFolders=' '-p:DisableImplicitNuGetFallbackFolder=true' *> restore.private.log
+            & $sdk restore Fixture.csproj --configfile NuGet.Config --source https://api.nuget.org/v3/index.json --packages $env:NUGET_PACKAGES --use-lock-file --no-http-cache --disable-parallel --verbosity quiet --tl:off '-p:RestoreAdditionalProjectSources=' '-p:RestoreFallbackFolders=' '-p:DisableImplicitNuGetFallbackFolder=true' '-p:DisableImplicitLibraryPacksFolder=true' *> restore.private.log
             if ($LASTEXITCODE -ne 0) { throw 'OFFICIAL_RESTORE_REFUSED' }
             & $python -I verify.py verify 2> verifier.private.log
             if ($LASTEXITCODE -ne 0) { throw 'LOCK_VALIDATION_REFUSED' }
