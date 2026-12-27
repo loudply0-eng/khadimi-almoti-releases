@@ -442,6 +442,21 @@ jobs:
               need(type(actual) is str and type(metadata) is dict and not metadata,"ASSETS_PACKAGE_FOLDER_SCHEMA_HOLD")
               need(actual in (expected,expected+native_separator),"ASSETS_PACKAGE_FOLDER_HOLD")
 
+          def verify_asset_sources(project):
+              # PackageSpecWriter emits each source.Source as a key with an
+              # empty object, omitting sources if none. Keep the exact URI.
+              need(type(project) is dict and "restore" in project,"ASSETS_SOURCE_RESTORE_MISSING_HOLD")
+              restore=project["restore"]
+              need(type(restore) is dict,"ASSETS_SOURCE_RESTORE_SCHEMA_HOLD")
+              need("sources" in restore,"ASSETS_SOURCE_MISSING_HOLD")
+              sources=restore["sources"]
+              need(type(sources) is dict,"ASSETS_SOURCE_SCHEMA_HOLD")
+              need(bool(sources),"ASSETS_SOURCE_EMPTY_HOLD")
+              need(OFFICIAL in sources,"ASSETS_SOURCE_OFFICIAL_ABSENT_HOLD")
+              need(len(sources)==1,"ASSETS_SOURCE_OTHER_PRESENT_HOLD")
+              metadata=sources[OFFICIAL]
+              need(type(metadata) is dict and not metadata,"ASSETS_SOURCE_METADATA_HOLD")
+
           def validate(root,verify):
               root=pathlib.Path(root);exact_path(root,"PACKAGE_PATH_HOLD")
               packages=root.parent/"packages";exact_path(packages,"PACKAGE_PATH_HOLD")
@@ -449,7 +464,7 @@ jobs:
               asset_raw=bounded_file(root/"obj/project.assets.json",2_000_000,"ASSETS_SIZE_HOLD")
               assets=decode(asset_raw);plans,roles=planned_graph(decode(raw),assets)
               verify_package_folder(assets.get("packageFolders"), str(packages), os.sep)
-              restore=assets["project"].get("restore",{});need(type(restore) is dict and set(restore.get("sources",{}))=={OFFICIAL},"ASSETS_SOURCE_HOLD")
+              verify_asset_sources(assets["project"])
               expected={str(packages/k/VERSION/(k+"."+VERSION+".nupkg")) for k in plans}
               need({str(p) for p in packages.glob("*/*/*.nupkg")}==expected,"LOCK_PACKAGE_SET_HOLD")
               manifest=[];recorded=[];size=0
@@ -524,7 +539,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'SDK_PRE_RESTORE_SNAPSHOT_REFUSED' }
             $snapshotFile=Join-Path $root 'sdk-pre-restore.json'
             $env:SDK_PRE_RESTORE_SHA=(Get-FileHash -LiteralPath $snapshotFile -Algorithm SHA256).Hash.ToLowerInvariant()
-            & $sdk restore Fixture.csproj --configfile NuGet.Config --packages $env:NUGET_PACKAGES --use-lock-file --no-http-cache --disable-parallel --verbosity quiet --tl:off '-p:RestoreAdditionalProjectSources=' '-p:RestoreFallbackFolders=' '-p:DisableImplicitNuGetFallbackFolder=true' *> restore.private.log
+            & $sdk restore Fixture.csproj --configfile NuGet.Config --source https://api.nuget.org/v3/index.json --packages $env:NUGET_PACKAGES --use-lock-file --no-http-cache --disable-parallel --verbosity quiet --tl:off '-p:RestoreAdditionalProjectSources=' '-p:RestoreFallbackFolders=' '-p:DisableImplicitNuGetFallbackFolder=true' *> restore.private.log
             if ($LASTEXITCODE -ne 0) { throw 'OFFICIAL_RESTORE_REFUSED' }
             & $python -I verify.py verify 2> verifier.private.log
             if ($LASTEXITCODE -ne 0) { throw 'LOCK_VALIDATION_REFUSED' }
