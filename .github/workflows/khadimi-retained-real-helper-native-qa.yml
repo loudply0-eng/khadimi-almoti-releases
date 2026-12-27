@@ -94,9 +94,9 @@ jobs:
           '@ | Set-Content -LiteralPath NuGet.Config -Encoding utf8NoBOM
             $env:NUGET_PACKAGES = Join-Path $root 'packages'
             New-Item -ItemType Directory -Path $env:NUGET_PACKAGES | Out-Null
-            $env:NUGET_HTTP_CACHE_PATH = Join-Path $root 'http-cache'
-            $env:NUGET_PLUGINS_CACHE_PATH = Join-Path $root 'plugins-cache'
-            $env:NUGET_SCRATCH = Join-Path $root 'scratch'
+            $env:NUGET_HTTP_CACHE_PATH = Join-Path $root 'public-http-cache'
+            $env:NUGET_PLUGINS_CACHE_PATH = Join-Path $root 'public-plugins-cache'
+            $env:NUGET_SCRATCH = Join-Path $root 'public-scratch'
             # No inherited plugin/provider/profile or fallback discovery.
             $python = 'C:\hostedtoolcache\windows\Python\3.12.10\x64\python.exe'
             $pythonItem = Get-Item -LiteralPath $python -ErrorAction Stop
@@ -120,15 +120,19 @@ jobs:
             foreach ($name in @('NUGET_PLUGIN_PATHS','NUGET_NETCORE_PLUGIN_PATHS','NUGET_NETFX_PLUGIN_PATHS','NUGET_CREDENTIALPROVIDERS_PATH')) {
               Remove-ProcessEnvExact $name
             }
-            $env:DOTNET_CLI_HOME = Join-Path $root 'dotnet-home'
-            $env:USERPROFILE = Join-Path $root 'profile'
+            $env:DOTNET_CLI_HOME = Join-Path $root 'public-dotnet-home'
+            $env:USERPROFILE = Join-Path $root 'public-profile'
             $env:HOME = $env:USERPROFILE
             $env:APPDATA = Join-Path $env:USERPROFILE 'AppData\Roaming'
             $env:LOCALAPPDATA = Join-Path $env:USERPROFILE 'AppData\Local'
-            $env:NUGET_CREDENTIALPROVIDERS_PATH = Join-Path $root 'empty'
+            $env:NUGET_CREDENTIALPROVIDERS_PATH = Join-Path $root 'public-empty'
             foreach ($dir in @($env:DOTNET_CLI_HOME,$env:APPDATA,$env:LOCALAPPDATA,$env:NUGET_CREDENTIALPROVIDERS_PATH)) {
               New-Item -ItemType Directory -Path $dir | Out-Null
             }
+            foreach($name in @('dotnet-home','http-cache','plugins-cache','nuget-scratch','build-profile','temp','empty-providers')){
+              if(Test-Path -LiteralPath (Join-Path $root $name)){throw 'QA_PREFLIGHT_FIXTURE_DIRECTORY_COLLISION_HOLD'}
+            }
+            Write-Output 'QA_PREFLIGHT_FIXTURE_DIRECTORIES_SEPARATED_PASS'
             $env:RestoreAdditionalProjectSources = ''
             $env:RestoreFallbackFolders = ''
             # Remove inherited GitHub service credentials from this step's child environment.
