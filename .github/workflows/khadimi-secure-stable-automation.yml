@@ -1,0 +1,223 @@
+name: Khadimi secure stable release automation
+run-name: "Khadimi ${{ inputs.release_version }} secure build"
+on:
+  workflow_dispatch:
+    inputs:
+      expected_reviewed_sha:
+        description: "Exact protected public workflow commit"
+        type: string
+        required: true
+      source_ref:
+        description: "Exact reviewed private source commit"
+        type: string
+        required: true
+      release_version:
+        type: string
+        required: true
+      minimum_supported_version:
+        type: string
+        required: true
+      expected_current_version:
+        type: string
+        required: true
+      publish_release:
+        description: "Owner-approved original signing and official stable publication"
+        type: boolean
+        required: true
+        default: false
+permissions: {}
+concurrency:
+  group: khadimi-signed-stable-release
+  cancel-in-progress: false
+env:
+  EXPECTED_REVIEWED_SHA: ${{ inputs.expected_reviewed_sha }}
+  REQUESTED_SOURCE: ${{ inputs.source_ref }}
+  RELEASE_VERSION: ${{ inputs.release_version }}
+  MINIMUM_SUPPORTED_VERSION: ${{ inputs.minimum_supported_version }}
+  EXPECTED_CURRENT_VERSION: ${{ inputs.expected_current_version }}
+  PUBLISH_RELEASE: ${{ inputs.publish_release }}
+jobs:
+  guard:
+    if: github.repository_id == '1468493536' && github.repository_owner_id == '277810005' && github.actor_id == '277810005' && github.actor == 'loudply0-eng' && github.triggering_actor == github.actor && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == 1 && github.sha == inputs.expected_reviewed_sha && github.workflow_sha == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    outputs:
+      source_sha: ${{ steps.guard.outputs.source_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: automation
+      - id: guard
+        shell: pwsh
+        run: '& ./automation/.github/scripts/khadimi-secure-release.ps1 -Phase guard'
+  package:
+    needs: guard
+    runs-on: windows-2025
+    timeout-minutes: 25
+    environment: khadimi-release-transport
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.build.outputs.sha }}
+      size: ${{ steps.build.outputs.size }}
+      source: ${{ steps.build.outputs.source }}
+      cipher_sha: ${{ steps.encrypt.outputs.cipher_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: automation
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: loudply0-eng/khadimi-almoti
+          ref: ${{ needs.guard.outputs.source_sha }}
+          ssh-key: ${{ secrets.KHADIMI_SOURCE_READ_KEY }}
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+          lfs: false
+          path: source
+      - id: build
+        shell: pwsh
+        run: '& ./automation/.github/scripts/khadimi-secure-release.ps1 -Phase build'
+      - id: encrypt
+        shell: pwsh
+        env:
+          PACKAGE_SHA: ${{ steps.build.outputs.sha }}
+          PACKAGE_SIZE: ${{ steps.build.outputs.size }}
+          PACKAGE_SOURCE: ${{ steps.build.outputs.source }}
+          TRANSPORT_KEY: ${{ secrets.KHADIMI_RELEASE_TRANSPORT_KEY }}
+        run: '& ./automation/.github/scripts/khadimi-secure-release.ps1 -Phase encrypt'
+      - name: Upload only authenticated ciphertext
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: encrypted-khadimi-package-${{ github.run_id }}
+          path: ${{ runner.temp }}/KhadimiRelease-${{ github.run_id }}-1/package.enc
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+  verify:
+    needs: [guard, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: khadimi-release-transport
+    permissions:
+      contents: read
+      actions: read
+    env:
+      PACKAGE_SHA: ${{ needs.package.outputs.sha }}
+      PACKAGE_SIZE: ${{ needs.package.outputs.size }}
+      PACKAGE_SOURCE: ${{ needs.package.outputs.source }}
+      CIPHER_SHA: ${{ needs.package.outputs.cipher_sha }}
+    outputs:
+      sha: ${{ steps.verify.outputs.verified_sha }}
+      size: ${{ steps.verify.outputs.verified_size }}
+      source: ${{ steps.verify.outputs.verified_source }}
+      cipher_sha: ${{ steps.verify.outputs.verified_cipher }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: automation
+      - name: Download only same-run ciphertext
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $d=Join-Path $env:RUNNER_TEMP "KhadimiRelease-$env:GITHUB_RUN_ID-1"
+          if(Test-Path -LiteralPath $d){throw 'NO_CLOBBER_HOLD'}
+          $null=New-Item -ItemType Directory -Path $d
+          gh run download $env:GITHUB_RUN_ID -R loudply0-eng/khadimi-almoti-releases --name "encrypted-khadimi-package-$env:GITHUB_RUN_ID" --dir $d
+          if($LASTEXITCODE-ne 0){throw 'CIPHER_DOWNLOAD_HOLD'}
+      - id: verify
+        env:
+          TRANSPORT_KEY: ${{ secrets.KHADIMI_RELEASE_TRANSPORT_KEY }}
+        shell: pwsh
+        run: '& ./automation/.github/scripts/khadimi-secure-release.ps1 -Phase verify'
+  sign:
+    needs: [guard, verify]
+    if: inputs.publish_release == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: khadimi-original-signing
+    permissions:
+      contents: read
+    env:
+      PACKAGE_SHA: ${{ needs.verify.outputs.sha }}
+      PACKAGE_SIZE: ${{ needs.verify.outputs.size }}
+      PACKAGE_SOURCE: ${{ needs.verify.outputs.source }}
+      VERIFIED_CIPHER: ${{ needs.verify.outputs.cipher_sha }}
+    outputs:
+      manifest_sha: ${{ steps.sign.outputs.manifest_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: automation
+      - id: sign
+        env:
+          ORIGINAL_SIGNING_PEM: ${{ secrets.KHADIMI_ORIGINAL_RELEASE_SIGNING_KEY }}
+        shell: pwsh
+        run: '& ./automation/.github/scripts/khadimi-secure-release.ps1 -Phase sign'
+      - name: Upload verified metadata only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: signed-khadimi-metadata-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/KhadimiRelease-${{ github.run_id }}-1/latest.json
+            ${{ runner.temp }}/KhadimiRelease-${{ github.run_id }}-1/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 1
+  publish:
+    needs: [guard, package, verify, sign]
+    if: inputs.publish_release == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment: khadimi-release-transport
+    permissions:
+      contents: write
+      actions: read
+    env:
+      PACKAGE_SHA: ${{ needs.verify.outputs.sha }}
+      PACKAGE_SIZE: ${{ needs.verify.outputs.size }}
+      PACKAGE_SOURCE: ${{ needs.verify.outputs.source }}
+      CIPHER_SHA: ${{ needs.verify.outputs.cipher_sha }}
+      MANIFEST_SHA: ${{ needs.sign.outputs.manifest_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: automation
+      - name: Download only exact same-run ciphertext and signed metadata
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $d=Join-Path $env:RUNNER_TEMP "KhadimiRelease-$env:GITHUB_RUN_ID-1"
+          if(Test-Path -LiteralPath $d){throw 'NO_CLOBBER_HOLD'}
+          $null=New-Item -ItemType Directory -Path $d
+          gh run download $env:GITHUB_RUN_ID -R loudply0-eng/khadimi-almoti-releases --name "encrypted-khadimi-package-$env:GITHUB_RUN_ID" --dir $d
+          if($LASTEXITCODE-ne 0){throw 'CIPHER_DOWNLOAD_HOLD'}
+          gh run download $env:GITHUB_RUN_ID -R loudply0-eng/khadimi-almoti-releases --name "signed-khadimi-metadata-$env:GITHUB_RUN_ID" --dir $d
+          if($LASTEXITCODE-ne 0){throw 'METADATA_DOWNLOAD_HOLD'}
+      - name: Verify original signature then draft and promote exact assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRANSPORT_KEY: ${{ secrets.KHADIMI_RELEASE_TRANSPORT_KEY }}
+        run: '& ./automation/.github/scripts/khadimi-secure-release.ps1 -Phase publish'
