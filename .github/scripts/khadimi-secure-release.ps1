@@ -194,26 +194,41 @@ switch($Phase){
     Need ($oldMeta.digest-ceq ('sha256:'+(Sha $oldJson)) -and $oldZip.digest-cmatch '^sha256:[0-9a-f]{64}$') 'CURRENT_ASSET_DIGEST_HOLD'
     $oldManifest=ReadManifest $oldJson
     $null=CheckManifest $oldJson $current $oldManifest.minimumSupportedVersion $oldZip.digest.Substring(7) ([long]$oldZip.size)
-    # Existing release/tag is never overwritten. Distinguish HTTP 404 from failure.
+    # Drafts may not resolve by tag before promotion; discover through the authenticated list.
+    function FindExactRelease([string]$tagName){
+        $pages=gh api --paginate --slurp "repos/$repo/releases?per_page=100"|ConvertFrom-Json -NoEnumerate
+        Need ($LASTEXITCODE-eq 0) 'RELEASE_LIST_HOLD'
+        $matches=@(foreach($page in $pages){foreach($r in $page){if($r.tag_name-ceq $tagName){$r}}})
+        Need ($matches.Count-le 1) 'RELEASE_TAG_AMBIGUITY_HOLD'
+        return ,$matches
+    }
     $tag="v$version"
+    Need ((FindExactRelease $tag).Count-eq 0) 'EXISTING_RELEASE_OR_DRAFT_HOLD'
     foreach($endpoint in @("repos/$repo/releases/tags/$tag","repos/$repo/git/ref/tags/$tag")){
         $result=gh api -i $endpoint 2>&1|Out-String;Need ($LASTEXITCODE-ne 0 -and $result-match '(?m)HTTP/[0-9.]+ 404') 'EXISTING_TAG_OR_UNKNOWN_HOLD'
     }
     gh release create $tag $zip $sums $manifest -R $repo --draft --target $env:EXPECTED_REVIEWED_SHA --title "Khadimi Al-Muti $tag" --notes "Signed stable update; original RSA-PSS manifest." *> $null
     Need ($LASTEXITCODE-eq 0) 'DRAFT_OUTCOME_HOLD_DO_NOT_RETRY'
-    $expected=@{$file=$b.sha;'SHA256SUMS.txt'=(Sha $sums);'latest.json'=(Sha $manifest)}
-    $draft=$null;$complete=$false
+    $expected=@{$file=@{sha=$b.sha;size=$b.size};'SHA256SUMS.txt'=@{sha=(Sha $sums);size=(Get-Item -LiteralPath $sums).Length};'latest.json'=@{sha=(Sha $manifest);size=(Get-Item -LiteralPath $manifest).Length}}
+    $draft=$null;$draftId=$null;$complete=$false
     for($i=0;$i-lt 6;$i++){
-        $draft=gh api "repos/$repo/releases/tags/$tag"|ConvertFrom-Json;Need ($LASTEXITCODE-eq 0 -and $draft.draft -and !$draft.prerelease -and $draft.tag_name-ceq $tag -and @($draft.assets).Count-eq 3) 'DRAFT_IDENTITY_HOLD'
-        $complete=$true
-        foreach($a in @($draft.assets)){if(!$expected.ContainsKey($a.name) -or $a.digest-cne ('sha256:'+$expected[$a.name])){$complete=$false}}
+        $found=FindExactRelease $tag
+        if($found.Count-eq 0){Start-Sleep -Seconds 3;continue}
+        if($null-eq $draftId){$draftId=$found[0].id}else{Need ($draftId-eq $found[0].id) 'DRAFT_ID_CHANGED_HOLD'}
+        Need ($draftId-gt 0) 'DRAFT_ID_HOLD'
+        $draft=gh api "repos/$repo/releases/$draftId"|ConvertFrom-Json
+        Need ($LASTEXITCODE-eq 0 -and $draft.id-eq $draftId -and $draft.draft -and !$draft.prerelease -and $draft.tag_name-ceq $tag -and $draft.target_commitish-ceq $env:EXPECTED_REVIEWED_SHA) 'DRAFT_IDENTITY_HOLD'
+        Need (@($draft.assets).Count-le 3) 'UNEXPECTED_DRAFT_ASSET_HOLD'
+        $complete=(@($draft.assets).Count-eq 3 -and @($draft.assets.name|Sort-Object -Unique -CaseSensitive).Count-eq 3)
+        foreach($a in @($draft.assets)){if(!$expected.ContainsKey($a.name) -or $a.size-ne $expected[$a.name].size -or $a.digest-cne ('sha256:'+$expected[$a.name].sha)){$complete=$false}}
         if($complete){break};Start-Sleep -Seconds 3
     }
-    Need ($complete) 'DRAFT_ASSET_DIGEST_HOLD'
+    Need ($complete -and $null-ne $draftId) 'DRAFT_ASSET_DIGEST_HOLD'
     $again=gh api "repos/$repo/releases/latest"|ConvertFrom-Json;Need ($LASTEXITCODE-eq 0 -and $again.id-eq $oldId -and $again.tag_name-ceq "v$current") 'CURRENT_STABLE_CHANGED_BEFORE_PROMOTION'
-    gh release edit $tag -R $repo --draft=false --latest *> $null;Need ($LASTEXITCODE-eq 0) 'PROMOTION_OUTCOME_HOLD_DO_NOT_RETRY'
-    $latest=gh api "repos/$repo/releases/latest"|ConvertFrom-Json;Need ($LASTEXITCODE-eq 0 -and $latest.id-eq $draft.id -and $latest.tag_name-ceq $tag -and !$latest.draft -and !$latest.prerelease -and @($latest.assets).Count-eq 3) 'LATEST_RELEASE_READBACK_HOLD'
-    foreach($a in @($latest.assets)){Need ($expected.ContainsKey($a.name) -and $a.digest-ceq ('sha256:'+$expected[$a.name])) 'LATEST_ASSET_READBACK_HOLD'}
+    $promotion=@{draft=$false;make_latest='true'}|ConvertTo-Json -Compress|gh api --method PATCH "repos/$repo/releases/$draftId" --input -|ConvertFrom-Json
+    Need ($LASTEXITCODE-eq 0 -and $promotion.id-eq $draftId -and !$promotion.draft -and !$promotion.prerelease -and $promotion.tag_name-ceq $tag) 'PROMOTION_OUTCOME_HOLD_DO_NOT_RETRY'
+    $latest=gh api "repos/$repo/releases/latest"|ConvertFrom-Json;Need ($LASTEXITCODE-eq 0 -and $latest.id-eq $draftId -and $latest.tag_name-ceq $tag -and !$latest.draft -and !$latest.prerelease -and @($latest.assets).Count-eq 3 -and @($latest.assets.name|Sort-Object -Unique -CaseSensitive).Count-eq 3) 'LATEST_RELEASE_READBACK_HOLD'
+    foreach($a in @($latest.assets)){Need ($expected.ContainsKey($a.name) -and $a.size-eq $expected[$a.name].size -and $a.digest-ceq ('sha256:'+$expected[$a.name].sha)) 'LATEST_ASSET_READBACK_HOLD'}
     Write-Host "OFFICIAL_STABLE_PROMOTED_VERIFIED $tag"
  }
 }
